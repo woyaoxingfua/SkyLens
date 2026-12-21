@@ -9,7 +9,7 @@
 //  **实测结论（2026-09-20 真实 curl 探针，HTTP 200）**：
 //  · 端点：`https://api.met.no/weatherapi/locationforecast/2.0/compact?lat=&lon=`
 //  · ⚠️ **必须带可识别的 `User-Agent`**（MET Norway 条款要求标识自身，不带可能被拒）。
-//    实测可用：`ZhishengWeather/1.0 github.com/woyaoxingfua/ZhishengWeather` → 200。
+//    实测可用：`SkyLens/0.2 github.com/woyaoxingfua/SkyLens` → 200（原 `ZhishengWeather/1.0` 同格式）。
 //  · 顶层键：`type` / `geometry` / `properties`；`properties.{meta, timeseries}`；
 //    `meta.{updated_at, units}`。
 //  · `properties.timeseries` 实测 **89–90 条**，逐小时、UTC（`...Z` 结尾），
@@ -41,7 +41,7 @@ enum METNorwayEndpoint {
     static let baseURLString = "https://api.met.no/weatherapi/locationforecast/2.0/compact"
 
     /// MET Norway 条款要求的**可识别标识**；缺它可能被拒（实测带此值 → 200）。
-    static let userAgent = "ZhishengWeather/1.0 github.com/woyaoxingfua/ZhishengWeather"
+    static let userAgent = "SkyLens/0.2 github.com/woyaoxingfua/SkyLens"
 
     /// 拼装请求 URL（只有这一条 URL / 一次请求）。
     ///

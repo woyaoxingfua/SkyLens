@@ -404,7 +404,7 @@ struct SettingsView: View {
                     Text(Self.appVersion)
                         .foregroundStyle(Theme.secondaryText)
                 }
-                Link(destination: URL(string: "https://github.com/woyaoxingfua/ZhishengWeather")!) {
+                Link(destination: URL(string: "https://github.com/woyaoxingfua/SkyLens")!) {
                     HStack {
                         Text("开源仓库")
                         Spacer(minLength: 8)
