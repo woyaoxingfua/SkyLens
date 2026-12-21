@@ -5,7 +5,7 @@
 ![平台](https://img.shields.io/badge/iOS-17.0%2B-3BA0F5?style=flat-square)
 ![Swift](https://img.shields.io/badge/Swift-5.9-FF6F1E?style=flat-square)
 ![依赖](https://img.shields.io/badge/dependencies-0-31C9DB?style=flat-square)
-![许可](https://img.shields.io/badge/license-MIT-31C9DB?style=flat-square)
+![许可](https://img.shields.io/badge/license-MITNC--1.0-31C9DB?style=flat-square)
 
 SkyLens（晴观天气）是一个完全使用 **Swift + SwiftUI** 独立编写的原生 iOS 天气应用。采用动态天空渐变背景与统一玻璃态卡片，将天气信息拆分为 **实况 / 多源 / 雷达 / 观测** 四种浏览视角，既适合日常一眼看懂冷暖阴晴，也满足多源对照与深度气象观测需求。
 
@@ -155,4 +155,4 @@ cp -R build/ZhishengWeather.xcarchive/Products/Applications/ZhishengWeather.app 
 
 - **特别致敬 [zhishengplus/ZhishengWeather](https://github.com/zhishengplus/ZhishengWeather)（MIT）**：最初正是在论坛看到作者的分享帖子，才萌生了在 iOS 上做一个纯净、无广告、支持多源对照的原生天气 App 的想法。虽然本项目从零以 Swift / SwiftUI 独立编写，并未复用原项目的代码，但非常感谢原作者带来的灵感启发与开源分享。
 - **气象数据源致谢**：感谢 [Open-Meteo](https://open-meteo.com)、[MET Norway](https://api.met.no) 与 [sunrise-sunset.org](https://sunrise-sunset.org) 等免注册开放接口提供可靠的数据服务。
-- **开源协议**：本项目使用 **MIT License**，见 [LICENSE](LICENSE)。
+- **许可协议**：本项目使用 **MIT + NO CLAUDE License (MITNC-1.0)**（又称 MIT No Anthropic），见 [LICENSE](LICENSE)。
