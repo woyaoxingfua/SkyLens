@@ -36,6 +36,9 @@ struct HourlyStrip: View {
     /// 时间渲染时区（D-4）。默认设备时区；App 侧由 ContentView 透传
     /// `viewModel.selectedTimeZone`，小组件侧沿用默认（widget 载荷无时区，本轮不涉及）。
     var timeZone: TimeZone = .current
+    /// 今日真实日出/日落（用于逐时图标昼夜判定；nil → 按城市时区 6–18 点视觉兜底）。
+    var sunrise: Date? = nil
+    var sunset: Date? = nil
     /// 是否渲染「降水概率」行（P2 数据补全，已取到未展示的补渲染）。
     ///
     /// 默认 `true`：本组件**当前唯一调用点是主屏**（见文件头的「事实更正」段，
@@ -48,16 +51,96 @@ struct HourlyStrip: View {
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(Array(points.enumerated()), id: \.element.id) { index, point in
-                    column(index: index, point: point)
+            VStack(alignment: .leading, spacing: 4) {
+                if points.count > 1 {
+                    trendChart
+                        .frame(width: contentWidth, height: 38)
+                        .padding(.horizontal, 2)
                 }
+                HStack(spacing: 8) {
+                    ForEach(Array(points.enumerated()), id: \.element.id) { index, point in
+                        column(index: index, point: point)
+                    }
+                }
+                .padding(.horizontal, 2)
             }
-            .padding(.horizontal, 2)
         }
     }
 
     // MARK: - Private
+
+    /// 内容总宽度（N 列 + 间距 + 左右内边距）。
+    private var contentWidth: CGFloat {
+        let count = CGFloat(max(points.count, 1))
+        return count * columnWidth + max(0, count - 1) * 8 + 4
+    }
+
+    /// 平滑温度趋势折线 + 柔和渐变填充（与下方逐时列同一横向节奏）。
+    private var trendChart: some View {
+        let temps = points.map(\.temperature)
+        let minTemp = temps.min() ?? 0
+        let maxTemp = temps.max() ?? 1
+        let span = max(maxTemp - minTemp, 0.001)
+        let count = CGFloat(points.count)
+        let usableWidth = contentWidth - 4
+        let step = count > 1 ? usableWidth / count : usableWidth
+        let pointsXY: [CGPoint] = points.enumerated().map { index, point in
+            let x = 2 + step * (CGFloat(index) + 0.5)
+            let normalized = (point.temperature - minTemp) / span
+            let y = 32 - CGFloat(normalized) * 26
+            return CGPoint(x: x, y: y)
+        }
+        let bottomY: CGFloat = 36
+        return ZStack {
+            Path { path in
+                guard let first = pointsXY.first, let last = pointsXY.last else { return }
+                path.move(to: CGPoint(x: first.x, y: bottomY))
+                path.addLine(to: first)
+                for index in 1..<pointsXY.count {
+                    let previous = pointsXY[index - 1]
+                    let current = pointsXY[index]
+                    let mid = CGPoint(x: (previous.x + current.x) / 2, y: (previous.y + current.y) / 2)
+                    path.addQuadCurve(to: mid, control: previous)
+                    if index == pointsXY.count - 1 {
+                        path.addQuadCurve(to: current, control: mid)
+                    }
+                }
+                path.addLine(to: CGPoint(x: last.x, y: bottomY))
+                path.closeSubpath()
+            }
+            .fill(
+                LinearGradient(
+                    colors: [Theme.accent.opacity(0.32), Theme.accent.opacity(0.02)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
+
+            Path { path in
+                guard let first = pointsXY.first else { return }
+                path.move(to: first)
+                for index in 1..<pointsXY.count {
+                    let previous = pointsXY[index - 1]
+                    let current = pointsXY[index]
+                    let mid = CGPoint(x: (previous.x + current.x) / 2, y: (previous.y + current.y) / 2)
+                    path.addQuadCurve(to: mid, control: previous)
+                    if index == pointsXY.count - 1 {
+                        path.addQuadCurve(to: current, control: mid)
+                    }
+                }
+            }
+            .stroke(
+                LinearGradient(
+                    colors: [Theme.accentSecondary, Theme.accent],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                ),
+                style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round)
+            )
+        }
+        .drawingGroup()
+        .accessibilityHidden(true)
+    }
 
     private func column(index: Int, point: HourlyPoint) -> some View {
         VStack(spacing: 8) {
@@ -72,7 +155,10 @@ struct HourlyStrip: View {
                 .lineLimit(1)
 
             WeatherSymbol(code: point.weatherCode,
-                          isDay: Self.isDaytime(point.time),
+                          isDay: Self.isDaytime(point.time,
+                                                timeZone: timeZone,
+                                                sunrise: sunrise,
+                                                sunset: sunset),
                           size: max(symbolSize, 20))
                 .frame(height: 24)
 
@@ -112,9 +198,37 @@ struct HourlyStrip: View {
         )
     }
 
-    /// 依据小时判断昼夜（6:00–17:59 记为白天），仅用于图标选择。
-    private static func isDaytime(_ date: Date) -> Bool {
-        let hour = Calendar.current.component(.hour, from: date)
-        return hour >= 6 && hour < 18
+    /// 依据传入时区与真实日出/日落判断某时刻是否白天（仅用于图标选择）。
+    ///
+    /// 优先用 sunrise/sunset 在城市时区下的墙钟秒数比较（支持跨日与极昼跨午夜）；
+    /// 两者缺失时回退城市时区 6:00–17:59 的视觉兜底，**绝不**使用设备 Calendar.current。
+    nonisolated static func isDaytime(_ date: Date,
+                                      timeZone: TimeZone = .current,
+                                      sunrise: Date? = nil,
+                                      sunset: Date? = nil) -> Bool {
+        if let sunrise, let sunset {
+            let rise = secondsOfDay(sunrise, in: timeZone)
+            let set = secondsOfDay(sunset, in: timeZone)
+            let current = secondsOfDay(date, in: timeZone)
+            if abs(set - rise) > 60 {
+                if rise < set {
+                    return current >= rise && current < set
+                }
+                // 极昼/跨午夜：日照跨过 0 点。
+                return current >= rise || current < set
+            }
+        }
+        let seconds = secondsOfDay(date, in: timeZone)
+        return seconds >= 6 * 3600 && seconds < 18 * 3600
+    }
+
+    private nonisolated static func secondsOfDay(_ date: Date, in timeZone: TimeZone) -> TimeInterval {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let components = calendar.dateComponents([.hour, .minute, .second], from: date)
+        let hours = TimeInterval(components.hour ?? 0)
+        let minutes = TimeInterval(components.minute ?? 0)
+        let seconds = TimeInterval(components.second ?? 0)
+        return hours * 3600 + minutes * 60 + seconds
     }
 }

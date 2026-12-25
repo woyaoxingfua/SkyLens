@@ -45,20 +45,17 @@ struct ZhishengWeatherApp: App {
         // 同一份管理器实例同时喂给 VM 与设置页（见 activityManager 注释）。
         let manager = WeatherActivityManager()
         _activityManager = State(initialValue: manager)
-        _viewModel = State(initialValue: WeatherViewModel(activityManager: manager))
+        _viewModel = State(initialValue: WeatherViewModel(activityManager: manager,
+                                                          terrainService: ElevationProfileService()))
     }
 
     var body: some Scene {
         WindowGroup {
-            // RootView 负责：解析配色并重建视图树（切换外观即重绘）+ 声明深浅偏好。
-            RootView(viewModel: viewModel, appearance: appearance, activityManager: activityManager)
-                .task {
-                    // 冷启动：首帧后立即取数（内部会先用缓存预填，保证 0 网络也能出内容）。
-                    await viewModel.refresh()
-                }
+            appContent
         }
         .onChange(of: scenePhase) { _, newPhase in
             guard newPhase == .active else { return }
+            guard !isDebugAtmospherePreviewLaunch else { return }
             Task {
                 // 优先消费 Widget 刷新按钮写入的强刷标志位（A1-7）：有则绕过新鲜度
                 // 节流强制刷新；无标志位再按 15 分钟新鲜度窗口节流刷新（原有逻辑不变）。
@@ -68,5 +65,38 @@ struct ZhishengWeatherApp: App {
                 await viewModel.refreshIfNeeded()
             }
         }
+    }
+
+    @ViewBuilder
+    private var appContent: some View {
+#if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-terrainPreview") {
+            TerrainPreviewView()
+        } else if let launch = AtmospherePreviewLaunch.resolve(arguments: ProcessInfo.processInfo.arguments) {
+            AtmospherePreviewView(initialScene: launch.scene,
+                                  cleanShot: launch.clean)
+        } else {
+            rootWeatherView
+        }
+#else
+        rootWeatherView
+#endif
+    }
+
+    private var rootWeatherView: some View {
+        // RootView 负责：解析配色并声明深浅偏好；主题经 Environment 传播。
+        RootView(viewModel: viewModel, appearance: appearance, activityManager: activityManager)
+            .task {
+                // 冷启动：首帧后立即取数（内部会先用缓存预填，保证 0 网络也能出内容）。
+                await viewModel.refresh()
+            }
+    }
+
+    private var isDebugAtmospherePreviewLaunch: Bool {
+#if DEBUG
+        AtmospherePreviewLaunch.resolve(arguments: ProcessInfo.processInfo.arguments) != nil
+#else
+        false
+#endif
     }
 }

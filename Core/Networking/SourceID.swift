@@ -114,6 +114,13 @@ enum SourceID: String, CaseIterable, Sendable {
     ///   形如 `https://<你的Host>.qweatherapi.com`，认证头 `Authorization: Bearer <JWT>`。
     case qWeather = "qweather"
 
+    /// 第十一源：**彩云天气**（Caiyun，需用户自备 Token）—— 国内高精度主辅路由的
+    /// 首选国内源：实况、未来 2 小时分钟级降水（8×15 分钟域映射）、逐时、逐日与预警。
+    ///
+    /// ⚠️ rawValue 用 `caiyun`（稳定持久化键，不随展示文案改变）。
+    /// Core 不读取 Token；凭据由 App 侧 `SourceCredentialStore` 注入到 `CaiyunService`。
+    case caiyun = "caiyun"
+
     /// 第十源：**USGS 地震**（`earthquake.usgs.gov`，FDSN Event Web Service，
     /// **完全免 Key、免注册、零鉴权**）——提供「附近有感地震」。
     ///

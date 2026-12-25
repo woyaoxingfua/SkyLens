@@ -131,7 +131,10 @@ final class SourceAttributionCoordinator: ObservableObject {
     ///   - city: 当前城市（`City.timeZoneIdentifier == nil` → 不补值，不猜测）。
     ///   - primarySolar: 主快照已有的 sunrise/sunset（用于逐字段对比）。
     ///   - now: 采集时刻（调用方注入）。
-    func refresh(for city: City, primarySolar: PrimarySolarInput, now: Date) async {
+    func refresh(for city: City,
+                 primarySolar: PrimarySolarInput,
+                 now: Date,
+                 primarySourceID: SourceID = .openMeteoForecast) async {
         // 诚实红线（§3.5）：城市时区未知 → 不补值、不退回设备时区、不猜城市。
         //
         // ⚠️ P2 复盘修复：原实现只判 `!= nil`，**没有校验标识符是否合法**。
@@ -139,12 +142,12 @@ final class SourceAttributionCoordinator: ObservableObject {
         // 返回 nil），下游渲染会退回设备时区——那就是"用设备时区渲染异地城市的日出日落"，
         // 正是 §3.5 要防的静默错误。此处把"合法"与"存在"一并作为门槛。
         guard let zoneID = city.timeZoneIdentifier, TimeZone(identifier: zoneID) != nil else {
-            applyEmptyOverlay(now: now)
+            applyEmptyOverlay(now: now, primarySourceID: primarySourceID)
             return
         }
 
         // 主源已有的 solar 字段（来自主快照；solarNoon/daylightDuration 主源无）。
-        var primaryPatch = FieldPatch(sourceID: .openMeteoForecast, capturedAt: now)
+        var primaryPatch = FieldPatch(sourceID: primarySourceID, capturedAt: now)
         if let sunrise = primarySolar.sunrise { primaryPatch.set(.sunrise, .instant(sunrise)) }
         if let sunset = primarySolar.sunset { primaryPatch.set(.sunset, .instant(sunset)) }
 
@@ -251,23 +254,23 @@ final class SourceAttributionCoordinator: ObservableObject {
         // 那不属于降级。只有 `sunrise` / `sunset`（主源声明提供）缺了才算降级。
         let degraded = Set(provenance.degradedFields)
         let hasFallback = !degraded.isDisjoint(with: Self.primarySolarDeclaredFields)
-        let attr = SourceAttribution(primarySourceID: .openMeteoForecast,
+        let attr = SourceAttribution(primarySourceID: primarySourceID,
                                      hasFieldFallback: hasFallback,
                                      at: now)
         self.attribution = attr
-        attributionStore.record(primaryID: .openMeteoForecast, hasFieldFallback: hasFallback, at: now)
+        attributionStore.record(primaryID: primarySourceID, hasFieldFallback: hasFallback, at: now)
     }
 
     // MARK: - Private
 
     /// 清空覆盖层并仅记录主源归因（**时区未知**路径：不补值、不猜测城市）。
-    private func applyEmptyOverlay(now: Date) {
+    private func applyEmptyOverlay(now: Date, primarySourceID: SourceID) {
         self.solarOverlay = nil
         self.solarProvenance = nil
         self.divergence = nil
-        let attr = SourceAttribution(primarySourceID: .openMeteoForecast, hasFieldFallback: false, at: now)
+        let attr = SourceAttribution(primarySourceID: primarySourceID, hasFieldFallback: false, at: now)
         self.attribution = attr
-        attributionStore.record(primaryID: .openMeteoForecast, hasFieldFallback: false, at: now)
+        attributionStore.record(primaryID: primarySourceID, hasFieldFallback: false, at: now)
     }
 
     /// 主备分歧量：**主源报出的值** 与 **辅助源自己报出的值** 之差（诊断用，判断源质量）。

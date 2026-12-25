@@ -142,14 +142,18 @@ struct DailyForecastSection: View {
     // MARK: - 逐日行
 
     private var rows: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let allMin = daily.map(\.tempMin).min()
+        let allMax = daily.map(\.tempMax).max()
+        return VStack(alignment: .leading, spacing: 8) {
             ForEach(visibleDays) { day in
                 // A2-5：逐行独立子视图（@State expanded 各自持有，AC-A2-16 不联动）。
                 // D-4：时区原样透传（不经本层裁定）。
                 DailyForecastRow(day: day,
                                  latitude: latitude,
                                  longitude: longitude,
-                                 timeZone: timeZone)
+                                 timeZone: timeZone,
+                                 weekMin: allMin,
+                                 weekMax: allMax)
             }
         }
     }

@@ -174,6 +174,11 @@ final class QWeatherCardModel {
     ///   若让错误外抛，`async let` 会在第一个抛出的地方中断，
     ///   **另一条已完成的结果会被丢弃** —— 那就是「逐时成功但整卡显示取不到」。
     private func loadDaily(latitude: Double, longitude: Double, days: Int) async {
+        if let reason = await health.exclusionReason(for: .qWeather, now: Date()) {
+            forecast = nil
+            state = .unavailable(Self.excludedMessage(reason))
+            return
+        }
         do {
             let fetched = try await service.fetchDaily(latitude: latitude,
                                                        longitude: longitude,
@@ -199,6 +204,11 @@ final class QWeatherCardModel {
     /// ⚠️ 与逐日**完全同构**，但状态写到**独立**的 `hourlyState`
     ///   （理由见文件头「两个独立失败域」）。
     private func loadHourly(latitude: Double, longitude: Double, hours: Int) async {
+        if let reason = await health.exclusionReason(for: .qWeather, now: Date()) {
+            hourlyForecast = nil
+            hourlyState = .unavailable(Self.excludedMessage(reason))
+            return
+        }
         do {
             let fetched = try await service.fetchHourly(latitude: latitude,
                                                         longitude: longitude,
@@ -211,6 +221,10 @@ final class QWeatherCardModel {
             hourlyForecast = nil
             hourlyState = .unavailable(Self.describe(error))
         }
+    }
+
+    private static func excludedMessage(_ reason: ExclusionReason) -> String {
+        "和风天气暂不可用：\(reason.displayText)"
     }
 
     // MARK: - 派生便捷量（视图只渲染，不判定）

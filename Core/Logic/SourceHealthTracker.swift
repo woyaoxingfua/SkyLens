@@ -58,6 +58,24 @@ actor SourceHealthTracker {
         sessionExclusions.removeValue(forKey: id)
     }
 
+    /// 清除某源的运行期摘除/冷却（保留累计用量与最近成功时刻）。
+    ///
+    /// 用于用户更新凭据或切换国内首选源之后：旧 Token 触发的 `.auth` 会话摘除
+    /// 若不解除，即使本次取数已经能成功，路由仍会把它当成被摘除源跳过，直到
+    /// 杀进程重启才恢复。这里只清运行期门闩，不伪造成功、不修改今日用量。
+    ///
+    /// - Parameters:
+    ///   - id: 目标源。
+    func resetRuntimeExclusion(_ id: SourceID) {
+        sessionExclusions.removeValue(forKey: id)
+        var all = ledger.loadAll()
+        guard var entry = all[id] else { return }
+        entry.consecutiveMissing = 0
+        entry.cooldownUntil = nil
+        all[id] = entry
+        ledger.saveAll(all)
+    }
+
     /// EV-1：记录一次必填字段缺失。
     ///
     /// 仅对**辅助源**自动摘；主源只记录、不摘。
@@ -114,6 +132,26 @@ actor SourceHealthTracker {
             all[id] = entry
             ledger.saveAll(all)
             return ExclusionReason.rateLimit(until: until)
+        }
+        return nil
+    }
+
+    /// 记录一次非状态码取数失败（超时 / 网络 / 解码 / 空数据）：
+    /// 仅对参与自动摘除的源累计连续失败，达到阈值进入限流冷却退场。
+    /// 成功路径会由 `recordSuccess` 清零计数。
+    func recordFetchFailure(_ id: SourceID, at date: Date) -> ExclusionReason? {
+        guard isAuxiliary(id) else { return nil }
+        var all = ledger.loadAll()
+        var entry = all[id] ?? SourceHealthLedger.Entry()
+        entry.consecutiveMissing += 1
+        all[id] = entry
+        ledger.saveAll(all)
+        if entry.consecutiveMissing >= policy.consecutiveMissingThreshold {
+            let until = date.addingTimeInterval(policy.rateLimitCooldown)
+            entry.cooldownUntil = until
+            all[id] = entry
+            ledger.saveAll(all)
+            return .rateLimit(until: until)
         }
         return nil
     }

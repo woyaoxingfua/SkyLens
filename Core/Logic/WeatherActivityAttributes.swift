@@ -61,5 +61,9 @@ struct WeatherActivityAttributes: ActivityAttributes {
 
         /// 更新时间文案（由调用方按城市时区格式化后传入；无数据为 nil）。
         var updatedAtText: String?
+
+        /// 街道副标题（如「粤海街道」；地址解析失败为 nil）。
+        /// 追加在末尾且可选默认 nil：旧活动状态 JSON 解码兼容，合成 Codable 不破坏。
+        var streetName: String? = nil
     }
 }

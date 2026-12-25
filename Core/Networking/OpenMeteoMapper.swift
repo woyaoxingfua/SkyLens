@@ -239,7 +239,8 @@ enum OpenMeteoMapper {
             showers: current.showers,
             snowfall: current.snowfall,
             uvIndex: current.uv_index,
-            minutely15: minutely
+            minutely15: minutely,
+            elevation: response.elevation
         )
     }
 

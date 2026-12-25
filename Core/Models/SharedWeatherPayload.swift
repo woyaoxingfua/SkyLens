@@ -26,4 +26,8 @@ struct SharedWeatherPayload: Codable, Equatable, Sendable {
     /// nil = 旧缓存无此键 / 城市无时区信息 → 消费方回退设备时区。
     /// 声明在末尾且带默认值：既有 `SharedWeatherPayload(snapshot:updatedAt:)` 调用点零改动。
     var timeZoneIdentifier: String? = nil
+
+    /// 本地地形画像（海拔/起伏度/地貌类型/山脊轮廓），由主 App 计算后随载荷共享，
+    /// 供桌面小组件绘制与主屏同源的地形剪影。可选 + 默认 nil：旧缓存无键 → nil。
+    var terrainProfile: TerrainProfile? = nil
 }

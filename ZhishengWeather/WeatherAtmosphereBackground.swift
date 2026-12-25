@@ -222,25 +222,37 @@ struct WeatherAtmosphereBackground: View {
 struct WeatherGlassCardModifier: ViewModifier {
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.weatherTheme) private var theme
     var cornerRadius: CGFloat = 18
     var padding: CGFloat = 14
 
     func body(content: Content) -> some View {
         content
             .padding(padding)
-            .background(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(colorScheme == .dark
-                          ? Color.white.opacity(0.08)
-                          : Color.white.opacity(0.76))
-            )
+            .background {
+                ZStack {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .fill(.ultraThinMaterial)
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .fill(colorScheme == .dark
+                              ? Color.white.opacity(0.055)
+                              : Color.white.opacity(0.18))
+                }
+            }
             .overlay(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .stroke(colorScheme == .dark
-                            ? Color.white.opacity(0.12)
-                            : Color.white.opacity(0.88),
-                            lineWidth: 0.8)
+                    .stroke(
+                        LinearGradient(
+                            colors: [Color.white.opacity(colorScheme == .dark ? 0.24 : 0.85),
+                                     Color.white.opacity(colorScheme == .dark ? 0.05 : 0.28)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 0.8
+                    )
             )
+            .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.20 : 0.07),
+                    radius: 10, x: 0, y: 4)
     }
 }
 

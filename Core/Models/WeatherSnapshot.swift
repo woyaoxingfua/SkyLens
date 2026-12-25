@@ -172,6 +172,11 @@ struct WeatherSnapshot: Codable, Equatable, Sendable {
     /// （AC-B1-8/B1-9，不显示空槽）。
     var minutely15: [MinutelyPrecipitationPoint]? = nil
 
+    /// Open-Meteo 顶层下发的站点海拔（米）。可选 + 默认 nil：
+    /// nil = 服务端未返回 / 旧缓存无此键 → UI 显示 "--" 或隐藏，绝不合成 0m。
+    /// 声明在末尾，合成逐成员初始化器保持既有调用点零改动。
+    var elevation: Double? = nil
+
     // MARK: - 派生属性（不参与 Codable 存储）
 
     /// 月相，由 `fetchedAt` 纯计算得出。

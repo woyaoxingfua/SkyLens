@@ -228,6 +228,10 @@ struct OpenMeteoResponse: Codable, Sendable {
     /// 既有 `OpenMeteoResponse(...)` 调用点（测试构造）零改动即可编译；
     /// 同时 JSON 缺 `minutely_15` 键 → 合成解码器返回 nil、不抛错。
     var minutely_15: Minutely15? = nil
+
+    /// 请求坐标的站点海拔（米，Open-Meteo `/v1/forecast` 顶层字段）。
+    /// 置于末尾且默认 nil：既有测试构造点零改动，缺键解码不失败。
+    var elevation: Double? = nil
 }
 
 /// A1-4（run37 修正）：日出/日落的双态容忍解码——

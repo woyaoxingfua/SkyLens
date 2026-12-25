@@ -83,6 +83,20 @@ final class HomeSectionTests: XCTestCase {
         XCTAssertEqual(order.hidden(), [.airQuality, .lifeIndex])
     }
 
+    func testSaveHiddenPostsLayoutNotification() {
+        let notification = expectation(description: "首页区块偏好变化通知")
+        let token = NotificationCenter.default.addObserver(forName: .homeSectionOrderDidChange,
+                                                            object: nil,
+                                                            queue: nil) { _ in
+            notification.fulfill()
+        }
+        defer { NotificationCenter.default.removeObserver(token) }
+
+        order.saveHidden([.daily])
+
+        wait(for: [notification], timeout: 1)
+    }
+
     // MARK: - 恢复默认（AC-A2-22）
 
     func testResetClearsBothKeys() {

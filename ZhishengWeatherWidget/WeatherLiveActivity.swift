@@ -95,6 +95,8 @@ struct WeatherLiveActivityContent {
 
     /// 更新时间整行文案（nil → 「暂无更新时间」；有值时带「更新于」前缀）。
     let updatedAtLine: String
+    /// 城市 + 街道副标题（用于锁屏/灵动岛展开态；无街道时退回城市名）。
+    let locationLine: String
 
     /// 按占位口径解析动态内容。
     ///
@@ -107,6 +109,13 @@ struct WeatherLiveActivityContent {
             self.updatedAtLine = "更新于 \(updatedAtText)"
         } else {
             self.updatedAtLine = "暂无更新时间"
+        }
+        if let street = state.streetName?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !street.isEmpty,
+           state.cityName != nil {
+            self.locationLine = "\(self.cityName) · \(street)"
+        } else {
+            self.locationLine = self.cityName
         }
     }
 }
@@ -125,7 +134,7 @@ struct WeatherLiveActivityLockScreenView: View {
                     Image(systemName: "cloud.sun.fill")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(Color(red: 1.0, green: 0.78, blue: 0.24))
-                    Text(content.cityName)
+                    Text(content.locationLine)
                         .font(.system(size: 16, weight: .semibold))
                         .lineLimit(1)
                 }
@@ -163,7 +172,7 @@ struct WeatherLiveActivityExpandedLeadingView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(content.cityName)
+            Text(content.locationLine)
                 .font(.system(size: 15, weight: .semibold))
                 .lineLimit(1)
 

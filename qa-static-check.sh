@@ -146,9 +146,9 @@ if [ -f "$YML" ]; then
     iphone_major=$(echo "$iphone_v" | sed -E 's/^([0-9]+).*/\1/')
     if [ -n "$dep_major" ] && [ "$dep_major" -ge 17 ] 2>/dev/null && \
        [ -n "$iphone_major" ] && [ "$iphone_major" -ge 17 ] 2>/dev/null; then
-        ok SC-33 "部署目标守护通过：iOS=$dep_v / IPHONEOS_DEPLOYMENT_TARGET=$iphone_v（均 ≥17.0）"
+        ok SC-33 "部署目标守护通过：iOS=${dep_v} / IPHONEOS_DEPLOYMENT_TARGET=${iphone_v}（均 ≥17.0）"
     else
-        bad SC-33 "部署目标被下调到 16.x 或更低（实测 iOS=$dep_v / IPHONEOS=$iphone_v）→ CI 必红：主 App 有两处编译期 iOS 17 依赖，① WeatherViewModel 的 @Observable 宏 ② ZhishengWeatherApp 的双参 .onChange(of:){_,in}；二者为「符号在 iOS 16 SDK 下不存在」，#available 语法上兜不住。请回退到 17.0。"
+        bad SC-33 "部署目标被下调到 16.x 或更低（实测 iOS=${dep_v} / IPHONEOS=${iphone_v}）→ CI 必红：主 App 有两处编译期 iOS 17 依赖，① WeatherViewModel 的 @Observable 宏 ② ZhishengWeatherApp 的双参 .onChange(of:){_,in}；二者为「符号在 iOS 16 SDK 下不存在」，#available 语法上兜不住。请回退到 17.0。"
     fi
 else
     bad SC-33 "无法检查部署目标：project.yml 缺失"
@@ -164,7 +164,7 @@ if [ -f "$WB" ]; then
     if [ -z "$miss" ]; then
         ok SC-34 "supportedFamilies 含 Small/Medium/Large 三档（对应真机判据 L-1）"
     else
-        bad SC-34 "supportedFamilies 缺：$miss（L-1：尺寸选择器应有三档）"
+        bad SC-34 "supportedFamilies 缺：${miss}（L-1：尺寸选择器应有三档）"
     fi
 else
     bad SC-34 "ZhishengWidgetBundle.swift 缺失"
@@ -296,7 +296,7 @@ if [ -d "$WIDGET_DIR" ]; then
     # 目标文件被改名/搬迁时**不得静默通过**：允许清单指向的 timeline provider 缺席
     # 时报 WARN 要求复核（否则 SC-40b 的排除范围可能失真）。
     if [ ! -f "$WIDGET_DIR/$TIMELINE_PROVIDER" ]; then
-        warn SC-40b "允许清单指向的 timeline provider（$TIMELINE_PROVIDER）不存在（被改名/搬迁？）—— 请复核排除范围，否则 SC-40b 可能扫错文件"
+        warn SC-40b "允许清单指向的 timeline provider（${TIMELINE_PROVIDER}）不存在（被改名/搬迁？）—— 请复核排除范围，否则 SC-40b 可能扫错文件"
     fi
     hitb=""
     hitb_detail=""
@@ -492,7 +492,7 @@ if [ -f "$EP" ] && [ -f "$RESP" ]; then
     for fld in temperature_2m relative_humidity_2m apparent_temperature weather_code wind_speed_10m wind_direction_10m is_day; do
         echo "$cur_block" | grep -q "\"$fld\"" || missing="$missing $fld"
     done
-    if [ -z "$missing" ]; then ok SC-16 "current 请求字段与模型字段一一对应（7 字段齐全）"; else bad SC-16 "current 请求字段缺：$missing（解码会因缺键抛错）"; fi
+    if [ -z "$missing" ]; then ok SC-16 "current 请求字段与模型字段一一对应（7 字段齐全）"; else bad SC-16 "current 请求字段缺：${missing}（解码会因缺键抛错）"; fi
 else
     bad SC-16 "无法做字段对照：端点或模型文件缺失"
 fi
@@ -704,7 +704,7 @@ if [ -f "$README_FILE" ]; then
     if [ -z "$miss" ]; then
         ok SC-43c "README 写明『接口取 16 天 / UI 承诺 15 天 / 第 16 天为截断日』"
     else
-        bad SC-43c "README 缺少承诺要点：$miss（AC-A10 要求文档钉死）"
+        bad SC-43c "README 缺少承诺要点：${miss}（AC-A10 要求文档钉死）"
     fi
 else
     warn SC-43c "无法检查 README 承诺：README.md 缺失"

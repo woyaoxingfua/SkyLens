@@ -142,6 +142,16 @@ struct SettingsView: View {
 
     /// 保存成功后的短提示（**不静默保存**：必须让用户知道已生效）。
     @State private var credentialSavedHint: String?
+    /// 彩云 Token 草稿与保存提示。
+    @State private var caiyunTokenDraft: String
+    @State private var caiyunSavedHint: String?
+    /// 国内首选高精度源偏好。
+    @State private var preferredDomestic: DomesticSourcePreference
+    /// 冷启动默认进入纯净实景。
+    @State private var coldStartPure: Bool
+    /// 主屏 7 个可排序/隐藏区块（与 CardVisibilityStore 分区管理）。
+    @State private var homeSectionOrder: [HomeSection]
+    @State private var hiddenHomeSections: Set<HomeSection>
 
     /// 本机内容缩放因子（@1x/@2x/@3x），用于把平移量折成**设备像素**。
     ///
@@ -247,6 +257,11 @@ struct SettingsView: View {
         _credentialDraft = State(initialValue: storedFields)
         // 初值即校验一次：让用户一进页面就看到「哪些还缺」，而不是必须先点保存。
         _credentialValidation = State(initialValue: SourceCredentialStore.validate(storedFields))
+        _caiyunTokenDraft = State(initialValue: store.caiyunToken)
+        _preferredDomestic = State(initialValue: store.preferredDomesticSource)
+        _coldStartPure = State(initialValue: HomeDisplayPreferences.coldStartPure)
+        _homeSectionOrder = State(initialValue: HomeSectionOrder.current())
+        _hiddenHomeSections = State(initialValue: HomeSectionOrder.hidden())
     }
 
     var body: some View {
@@ -294,6 +309,21 @@ struct SettingsView: View {
                                    title: "主屏卡片管理",
                                    detail: "开关与省流控制")
                 }
+
+                NavigationLink {
+                    homeSectionManagementPage
+                } label: {
+                    settingsNavRow(icon: "arrow.up.arrow.down",
+                                   title: "首页区块排序与显示",
+                                   detail: "\(homeSectionOrder.filter { !hiddenHomeSections.contains($0) }.count)/\(homeSectionOrder.count) 显示")
+                }
+
+                TerrainEnginePicker()
+                TerrainStylePicker()
+                Toggle("冷启动默认进入纯净实景", isOn: $coldStartPure)
+                    .onChange(of: coldStartPure) { _, newValue in
+                        HomeDisplayPreferences.setColdStartPure(newValue)
+                    }
             }
 
             // ② 单位与提醒
@@ -369,6 +399,21 @@ struct SettingsView: View {
                             .foregroundStyle(Theme.secondaryText)
                     }
                 }
+                Picker("国内首选高精度源", selection: $preferredDomestic) {
+                    ForEach(DomesticSourcePreference.allCases, id: \.self) { preference in
+                        Text(preference.displayName).tag(preference)
+                    }
+                }
+                .onChange(of: preferredDomestic) { _, newValue in
+                    credentialStore.setPreferredDomesticSource(newValue)
+                }
+                NavigationLink {
+                    caiyunCredentialsPage
+                } label: {
+                    settingsNavRow(icon: "cloud.sun.rain",
+                                   title: "彩云天气 Token",
+                                   detail: credentialStore.hasCaiyunToken ? "已配置" : "未配置")
+                }
                 NavigationLink {
                     qWeatherCredentialsPage
                 } label: {
@@ -387,6 +432,22 @@ struct SettingsView: View {
 
             // ④ 高级与诊断（将调试工具、小组件自查、链路健康、法务署名收纳进二级页）
             Section("高级") {
+#if DEBUG
+                NavigationLink {
+                    AtmospherePreviewView(initialScene: .noonClear)
+                } label: {
+                    settingsNavRow(icon: "cloud.sun.bolt",
+                                   title: "大气场景预览（Debug）",
+                                   detail: "Metal · 5 场景调参")
+                }
+                NavigationLink {
+                    TerrainPreviewView()
+                } label: {
+                    settingsNavRow(icon: "mountain.2",
+                                   title: "地景引擎预览（Debug）",
+                                   detail: "引擎 A / C · 风格对比")
+                }
+#endif
                 NavigationLink {
                     advancedDiagnosticsPage
                 } label: {
@@ -404,7 +465,7 @@ struct SettingsView: View {
                     Text(Self.appVersion)
                         .foregroundStyle(Theme.secondaryText)
                 }
-                Link(destination: URL(string: "https://github.com/woyaoxingfua/SkyLens")!) {
+                Link(destination: URL(string: "https://github.com/woyaoxingfua/ZhishengWeather")!) {
                     HStack {
                         Text("开源仓库")
                         Spacer(minLength: 8)
@@ -441,6 +502,82 @@ struct SettingsView: View {
     }
 
     // MARK: - 二级页 ①：主屏卡片管理
+
+    /// 首页可排序区块管理（Hero / 页脚固定显示；与附加卡片的显隐是两套状态）。
+    private var homeSectionManagementPage: some View {
+        List {
+            Section {
+                ForEach(homeSectionOrder, id: \.self) { section in
+                    HStack(spacing: 12) {
+                        Image(systemName: Self.homeSectionSymbol(section))
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(Color(red: 0.22, green: 0.56, blue: 0.90))
+                            .frame(width: 22)
+                        Text(Self.homeSectionTitle(section))
+                            .font(.system(size: 14))
+                        Spacer(minLength: 8)
+                        Toggle("", isOn: Binding(
+                            get: { !hiddenHomeSections.contains(section) },
+                            set: { visible in
+                                if visible {
+                                    hiddenHomeSections.remove(section)
+                                } else {
+                                    hiddenHomeSections.insert(section)
+                                }
+                                HomeSectionOrder.saveHidden(hiddenHomeSections)
+                            }
+                        ))
+                        .labelsHidden()
+                    }
+                }
+                .onMove { offsets, destination in
+                    homeSectionOrder.move(fromOffsets: offsets, toOffset: destination)
+                    HomeSectionOrder.save(homeSectionOrder)
+                }
+            } header: {
+                Text("拖动排序 · 开关控制主屏显示")
+            } footer: {
+                Text("顶部实况与底部更新时间/署名固定显示；逐时、逐日等 7 个区块可排序或隐藏。逐日卡片始终承诺 15 天预报。")
+            }
+
+            Section {
+                Button("恢复默认顺序与显示") {
+                    HomeSectionOrder.reset()
+                    homeSectionOrder = HomeSectionOrder.current()
+                    hiddenHomeSections = HomeSectionOrder.hidden()
+                }
+            }
+        }
+        .navigationTitle("首页区块排序")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            EditButton()
+        }
+    }
+
+    private static func homeSectionTitle(_ section: HomeSection) -> String {
+        switch section {
+        case .yesterday: return "昨日对比"
+        case .metrics: return "实况指标"
+        case .airQuality: return "空气质量"
+        case .hourly: return "逐小时预报"
+        case .daily: return "逐日预报"
+        case .lifeIndex: return "生活指数"
+        case .moon: return "月相与日出日落"
+        }
+    }
+
+    private static func homeSectionSymbol(_ section: HomeSection) -> String {
+        switch section {
+        case .yesterday: return "clock.arrow.circlepath"
+        case .metrics: return "square.grid.2x2"
+        case .airQuality: return "aqi.medium"
+        case .hourly: return "chart.xyaxis.line"
+        case .daily: return "calendar"
+        case .lifeIndex: return "heart.text.square"
+        case .moon: return "moon.stars"
+        }
+    }
 
     private var cardManagementPage: some View {
         Form {
@@ -566,6 +703,68 @@ struct SettingsView: View {
             }
         }
         .navigationTitle("和风天气凭据")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    // MARK: - 二级页 ②b：彩云天气 Token
+
+    private var caiyunCredentialsPage: some View {
+        Form {
+            Section("彩云天气 Token") {
+                Text("彩云天气需自行申请 Token。国内已配置时会作为首选高精度主源："
+                     + "实况、未来 2 小时分钟级降水、逐时/逐日与预警优先使用；"
+                     + "鉴权失效或连续失败会自动冷却并回落 Open-Meteo。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.secondaryText)
+
+                Text(credentialStore.hasCaiyunToken ? "已配置 Token，主屏国内主源路由将优先使用彩云。"
+                                                     : "尚未配置 Token —— 主屏将使用其他已配置源或 Open-Meteo。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(credentialStore.hasCaiyunToken ? .green : Theme.secondaryText)
+
+                TextField("粘贴彩云天气 API Token", text: $caiyunTokenDraft)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .textFieldStyle(.roundedBorder)
+                    .onChange(of: caiyunTokenDraft) { _, newValue in
+                        // 只在用户草稿偏离已保存 Token 时清除提示；
+                        // 保存/清除后的程序性回填不应把刚写入的结果提示立即抹掉。
+                        if newValue != credentialStore.caiyunToken {
+                            caiyunSavedHint = nil
+                        }
+                    }
+
+                Text("Token 保存在本 App 的 UserDefaults（未加密明文落盘），"
+                     + "不会写入共享容器，也不会进入 Widget 扩展。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.secondaryText)
+            }
+
+            Section("操作") {
+                Button("保存彩云 Token") {
+                    let trimmed = caiyunTokenDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty else { return }
+                    credentialStore.saveCaiyunToken(trimmed)
+                    caiyunTokenDraft = credentialStore.caiyunToken
+                    caiyunSavedHint = "已保存。返回主屏后将按国内主辅路由重新取数。"
+                }
+                .disabled(caiyunTokenDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                Button("清除彩云 Token") {
+                    credentialStore.clearCaiyunToken()
+                    caiyunTokenDraft = ""
+                    caiyunSavedHint = "已清除。彩云源将退出主辅路由并回落其他源。"
+                }
+                .disabled(!credentialStore.hasCaiyunToken)
+
+                if let caiyunSavedHint {
+                    Text(caiyunSavedHint)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.secondaryText)
+                }
+            }
+        }
+        .navigationTitle("彩云天气 Token")
         .navigationBarTitleDisplayMode(.inline)
     }
 

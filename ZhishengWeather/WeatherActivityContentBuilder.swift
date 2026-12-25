@@ -43,7 +43,8 @@ struct WeatherActivityContentBuilder {
                                   isDay: Bool,
                                   updatedAt: Date?,
                                   timeZone: TimeZone,
-                                  unit: UnitPreference) -> WeatherActivityAttributes.ContentState {
+                                  unit: UnitPreference,
+                                  streetName: String? = nil) -> WeatherActivityAttributes.ContentState {
         // 温度：先按单位偏好换算（快照原值恒为 ℃ → 若是 ℉ 偏好走换算），
         // 再拼符号，如 "26℃" / "79℉"。换算纯逻辑在 UnitPreference 内。
         let temperatureText: String? = temperatureCelsius.map { celsius in
@@ -59,6 +60,7 @@ struct WeatherActivityContentBuilder {
         return WeatherActivityAttributes.ContentState(cityName: cityName,
                                                      temperatureText: temperatureText,
                                                      conditionText: conditionText,
-                                                     updatedAtText: updatedAtText)
+                                                     updatedAtText: updatedAtText,
+                                                     streetName: streetName)
     }
 }

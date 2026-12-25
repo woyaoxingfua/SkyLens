@@ -28,7 +28,8 @@ enum GeocodingMapper {
                  isCurrentLocation: false,
                  country: place.country,
                  admin1: place.admin1,
-                 timeZoneIdentifier: place.timezone)
+                 timeZoneIdentifier: place.timezone,
+                 locality: place.name)
         }
     }
 }

@@ -151,7 +151,8 @@ final class WeatherActivityManager {
             isDay: snapshot.isDay,
             updatedAt: snapshot.fetchedAt,
             timeZone: timeZone,
-            unit: unit
+            unit: unit,
+            streetName: snapshot.location.displayStreetSubtitle
         )
     }
 
@@ -164,7 +165,8 @@ final class WeatherActivityManager {
             return await start(cityName: content.cityName,
                                conditionText: content.conditionText,
                                temperatureText: content.temperatureText,
-                               updatedAtText: content.updatedAtText)
+                               updatedAtText: content.updatedAtText,
+                               streetName: content.streetName)
         }
         let startError = await start(cityName: nil,
                                      conditionText: nil,
@@ -191,7 +193,8 @@ final class WeatherActivityManager {
     func start(cityName: String?,
                conditionText: String?,
                temperatureText: String? = nil,
-               updatedAtText: String? = nil) async -> String? {
+               updatedAtText: String? = nil,
+               streetName: String? = nil) async -> String? {
         let cityID = cityName ?? WeatherActivityAttributes.unknownCityID
         guard areActivitiesEnabled else {
             // 能力不可用：一个系统调用都不发，如实告诉 UI。
@@ -210,7 +213,8 @@ final class WeatherActivityManager {
                 let message = await update(cityName: cityName,
                                            conditionText: conditionText,
                                            temperatureText: temperatureText,
-                                           updatedAtText: updatedAtText)
+                                           updatedAtText: updatedAtText,
+                                           streetName: streetName)
                 if message == nil {
                     // 更新成功即视为已开启：保证「偏好」与「设备上真有活动」一致，
                     // 否则开关回滚逻辑会把一个正在跑的活动判成「没开」。
@@ -225,7 +229,8 @@ final class WeatherActivityManager {
         let state = Self.contentState(cityName: cityName,
                                       temperatureText: temperatureText,
                                       conditionText: conditionText,
-                                      updatedAtText: updatedAtText)
+                                      updatedAtText: updatedAtText,
+                                      streetName: streetName)
         do {
             // pushType = nil：本特性不用推送驱动更新（无推送 entitlement，
             // 侧载渠道上更是死路），全部由 App 侧主动 update。
@@ -297,11 +302,13 @@ final class WeatherActivityManager {
             isDay: snapshot.isDay,
             updatedAt: snapshot.fetchedAt,
             timeZone: timeZone,
-            unit: unit)
+            unit: unit,
+            streetName: snapshot.location.displayStreetSubtitle)
         return await update(cityName: content.cityName,
                            conditionText: content.conditionText,
                            temperatureText: content.temperatureText,
-                           updatedAtText: content.updatedAtText)
+                           updatedAtText: content.updatedAtText,
+                           streetName: content.streetName)
     }
 
     /// 更新当前实时活动的内容。
@@ -319,7 +326,8 @@ final class WeatherActivityManager {
     func update(cityName: String?,
                 conditionText: String?,
                 temperatureText: String? = nil,
-                updatedAtText: String? = nil) async -> String? {
+                updatedAtText: String? = nil,
+                streetName: String? = nil) async -> String? {
         let count = Self.fieldCount(cityName: cityName,
                                    conditionText: conditionText,
                                    temperatureText: temperatureText,
@@ -346,7 +354,8 @@ final class WeatherActivityManager {
         let state = Self.contentState(cityName: cityName,
                                       temperatureText: temperatureText,
                                       conditionText: conditionText,
-                                      updatedAtText: updatedAtText)
+                                      updatedAtText: updatedAtText,
+                                      streetName: streetName)
         let content = ActivityContent(state: state, staleDate: nil)
         await activity.update(content)
         // `Activity.update` 在 iOS 17 SDK 上是**非抛出**的 async，没有 error
@@ -452,10 +461,12 @@ final class WeatherActivityManager {
     private static func contentState(cityName: String?,
                                      temperatureText: String?,
                                      conditionText: String?,
-                                     updatedAtText: String?) -> WeatherActivityAttributes.ContentState {
+                                     updatedAtText: String?,
+                                     streetName: String? = nil) -> WeatherActivityAttributes.ContentState {
         WeatherActivityAttributes.ContentState(cityName: cityName,
                                                temperatureText: temperatureText,
                                                conditionText: conditionText,
-                                               updatedAtText: updatedAtText)
+                                               updatedAtText: updatedAtText,
+                                               streetName: streetName)
     }
 }

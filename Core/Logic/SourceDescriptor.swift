@@ -344,27 +344,22 @@ enum SourceDirectory {
         SourceDescriptor(id: .qWeather,
                          displayName: "和风天气",
                          role: .auxiliary,
-                         capabilities: [.qWeatherDailyForecast, .qWeatherHourlyForecast],
-                         // ⚠️ **诚实留空**：和风逐日要素（自带单位的量纲对象 /
-                         // 昼夜分块 / 天文时刻）**不在 `WeatherFieldKey` 域内**
-                         // （它们属于 `QWeatherDailyForecast` 模型）——
-                         // 同 flood / marine / warning 的处境，塞假字段充数
-                         // 只会让 EV-1 判"永远缺字段"→ **误摘**。
-                         // → 后果：**无 EV-1 信号源**。
-                         requiredFields: [],
+                         capabilities: [.currentObservation,
+                                        .qWeatherDailyForecast, .qWeatherHourlyForecast],
+                         // 和风实况的核心字段（仅用于目录自洽守卫；当前和风不在
+                         // `FieldSupplying` 组装内，因此不参与 EV-1 缺字段累计）。
+                         // 运行期 EV-3 由 DomesticSourceCoordinator / QWeatherCardModel
+                         // 上报 401/403/429 与非状态码连续失败。
+                         requiredFields: [.temperature, .weatherCode],
                          // 🔴 **true**：本源**无免费免 Key 路径**，必须配置
                          // API Host / Project ID / Credential ID / Ed25519 私钥
                          // 才能取数。无凭据 → 卡片显示「未配置 API 凭据」，
                          // **绝不静默换源、绝不伪造数据**（本仓铁律：
                          // 缺失就渲染如实空态）。
                          needsCredential: true,
-                         // ⚠️ **false**，理由与 flood 同款且更明确：
-                         //  ① `riverDischarge` 类比 —— 本源字段不在
-                         //  `WeatherFieldKey` 域内 → 无 EV-1 按字段摘除信号；
-                         //  ② 本轮**无任何调用点**上报 `recordMissingFields` /
-                         //  `recordHTTPStatus` → 置 true 会给设置页一个
-                         //  「点了没反应」的开关（违反诚实纪律）。
-                         participatesInAutoExclusion: false,
+                         // true：和风已进入国内主辅路由；401/403 会话摘除、429 冷却与
+                         // 连续失败退场由协调器/卡片模型写入同一健康账本。
+                         participatesInAutoExclusion: true,
                          // `QWeatherCardModel.loadDaily` / `loadHourly` 各自在
                          // fetch 成功后计数（两条链路是**两次独立请求**）。
                          countsUsage: true,
@@ -383,6 +378,23 @@ enum SourceDirectory {
                          usageNote: "数据来自和风天气（QWeather），需自行申请账号并配置"
                              + "API Host / Project ID / Credential ID / Ed25519 私钥；"
                              + "和风要求署名与数据同时展示，本应用会在卡片上显示其指定的署名内容。"),
+
+        // 第十一源：彩云天气（Caiyun，**需用户自备 Token**）。
+        // 能力：实况 / 未来 2 小时短时降水 / 逐时 / 逐日 / 预警。
+        // 主辅路由（PrimarySourceRouter）在国内会优先把它当作高精度主源；
+        // 401/403/429 或连续失败走 SourceHealthTracker 冷却退场，无感回落 Open-Meteo。
+        SourceDescriptor(id: .caiyun,
+                         displayName: "彩云天气",
+                         role: .auxiliary,
+                         capabilities: [.currentObservation, .minutelyPrecipitation,
+                                        .hourlyForecast, .dailyForecast, .officialWarning],
+                         requiredFields: [.temperature, .weatherCode],
+                         needsCredential: true,
+                         participatesInAutoExclusion: true,
+                         countsUsage: true,
+                         websiteURLString: "https://caiyunapp.com/",
+                         usageNote: "数据来自彩云天气公开 API，需自行申请 Token；"
+                             + "未配置或鉴权失效时自动回落 Open-Meteo，绝不伪造数据。"),
 
         // 第十源：USGS 地震（`earthquake.usgs.gov`，FDSN Event Web Service）。
         //

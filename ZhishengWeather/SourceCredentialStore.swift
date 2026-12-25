@@ -143,6 +143,10 @@ final class SourceCredentialStore {
     private static let developerIDKey = "zs.weather.qweather.developerID"
     private static let credentialIDKey = "zs.weather.qweather.credentialID"
     private static let privateKeyKey = "zs.weather.qweather.privateKeyPEM"
+    /// 彩云天气 Token（App 本地键；新源不触碰既有 qweather 键）。
+    private static let caiyunTokenKey = "zs.weather.caiyun.token"
+    /// 国内首选高精度源偏好（automatic / caiyun / qweather）。
+    private static let preferredDomesticKey = "zs.weather.preferredDomesticSource"
 
     /// 生产共享实例（App 本地 `.standard`）。
     ///
@@ -177,6 +181,17 @@ final class SourceCredentialStore {
     /// 是否已配置**完整**（四项必填齐备 → 可用于签名）。
     var hasCompleteCredentials: Bool { Self.makeCredentials(from: fields) != nil }
 
+    /// 彩云天气 Token（空串 = 未配置）。
+    private(set) var caiyunToken: String = ""
+
+    /// 国内首选高精度源偏好（默认 automatic：彩云 > 和风 > Open-Meteo）。
+    private(set) var preferredDomesticSource: DomesticSourcePreference = .automatic
+
+    /// 是否已配置彩云 Token。
+    var hasCaiyunToken: Bool {
+        !caiyunToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     // MARK: 初始化
 
     /// 从本地持久化恢复字段（缺失 → 空串，即「未配置」）。
@@ -191,6 +206,11 @@ final class SourceCredentialStore {
             credentialID: defaults.string(forKey: Self.credentialIDKey) ?? "",
             privateKeyPEM: defaults.string(forKey: Self.privateKeyKey) ?? ""
         )
+        self.caiyunToken = (defaults.string(forKey: Self.caiyunTokenKey) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        self.preferredDomesticSource = DomesticSourcePreference(
+            rawValue: defaults.string(forKey: Self.preferredDomesticKey) ?? ""
+        ) ?? .automatic
     }
 
     // MARK: 写入
@@ -232,6 +252,40 @@ final class SourceCredentialStore {
             defaults.removeObject(forKey: key)
         }
         fields = SourceCredentialFields()
+        revision += 1
+    }
+
+    // MARK: - 彩云 Token 与国内首选源
+
+    /// 保存彩云 Token（空串视作清除）；推进 revision 触发主屏重取。
+    func saveCaiyunToken(_ token: String) {
+        let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            defaults.removeObject(forKey: Self.caiyunTokenKey)
+        } else {
+            defaults.set(trimmed, forKey: Self.caiyunTokenKey)
+        }
+        caiyunToken = trimmed
+        revision += 1
+    }
+
+    /// 清除彩云 Token。
+    func clearCaiyunToken() {
+        defaults.removeObject(forKey: Self.caiyunTokenKey)
+        caiyunToken = ""
+        revision += 1
+    }
+
+    /// 当前彩云 Token 的 Core 注入形态；未配置 → nil。
+    func caiyunCredentials() -> CaiyunCredentials? {
+        let trimmed = caiyunToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : CaiyunCredentials(token: trimmed)
+    }
+
+    /// 设置国内首选高精度源（持久化＋推进 revision）。
+    func setPreferredDomesticSource(_ preference: DomesticSourcePreference) {
+        preferredDomesticSource = preference
+        defaults.set(preference.rawValue, forKey: Self.preferredDomesticKey)
         revision += 1
     }
 
@@ -440,6 +494,13 @@ actor QWeatherCredentialProviding: QWeatherProviding {
         return try await service.fetchCityLookup(latitude: latitude,
                                                 longitude: longitude,
                                                 number: number)
+    }
+
+    /// 取回字面实况（按当前凭据解析服务）。
+    func fetchCurrent(latitude: Double,
+                      longitude: Double) async throws -> QWeatherCurrent {
+        let service = await resolveService()
+        return try await service.fetchCurrent(latitude: latitude, longitude: longitude)
     }
 
     // MARK: - Private

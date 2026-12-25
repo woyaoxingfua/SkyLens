@@ -57,6 +57,11 @@ struct LenientDouble: Decodable, Equatable, Sendable {
     /// 解出的数值；键缺失 / null / 类型不符 / 字符串不可解析 → nil。
     let value: Double?
 
+    /// 测试 / 程序化构造便捷入口（不参与 JSON 解码路径）。
+    init(value: Double?) {
+        self.value = value
+    }
+
     /// 解码（**永不抛错**）。
     /// - Parameter decoder: 解码器。
     init(from decoder: Decoder) throws {

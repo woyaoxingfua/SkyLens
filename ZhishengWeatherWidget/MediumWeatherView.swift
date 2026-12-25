@@ -35,7 +35,8 @@ struct MediumWeatherView: View {
         .widgetBackground {
             entry.backgroundStyle.backgroundView(weatherCode: weatherCode,
                                                  isDay: isDay,
-                                                 colorScheme: colorScheme)
+                                                 colorScheme: colorScheme,
+                                                 terrain: entry.payload?.terrainProfile)
         }
         .unredacted()
     }
@@ -44,10 +45,18 @@ struct MediumWeatherView: View {
 
     private var header: some View {
         HStack(alignment: .center, spacing: 6) {
-            Text(cityName)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Theme.primaryText)
-                .lineLimit(1)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(cityName)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Theme.primaryText)
+                    .lineLimit(1)
+                if let streetName {
+                    Text(streetName)
+                        .font(.system(size: 9))
+                        .foregroundStyle(Theme.secondaryText)
+                        .lineLimit(1)
+                }
+            }
 
             if isFallbackLocation {
                 Text("默认")
@@ -141,6 +150,10 @@ struct MediumWeatherView: View {
 
     private var cityName: String {
         entry.displayCityName ?? "—"
+    }
+
+    private var streetName: String? {
+        snapshot?.location.displayStreetSubtitle
     }
 
     private var isFallbackLocation: Bool {

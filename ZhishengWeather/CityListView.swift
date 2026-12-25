@@ -2,34 +2,18 @@
 //  CityListView.swift
 //  ZhishengWeather（主 App target）
 //
-//  F-B 城市列表页（PRD §3.6 线框）：
-//  拖动排序（.onMove）/ 左滑删除（.onDelete）/ 点选切换 / 选中 ✓ / 每行最近温度 / 底部提示。
-//
-//  纪律：
-//  - 仅剩 1 项时删除动作给出"至少保留一个城市"提示且不执行（AC-B11 / F-B-9，
-//    目录层 CityDirectory.remove 也有 no-op 双保险）。
-//  - 每行温度取自 VM 会话缓存 snapshotsByCity（AC-B16），无则 "--"（冷启动）。
-//  - 排序 / 删除 / 切换全部经 VM 落盘（PRD §3.4：仅显式操作时写共享容器）。
+//  沉浸式城市卡片墙：每张卡带该城市实时天空渐变、迷你地形剪影、
+//  行政/街道信息与温度；星标、切换、添加、删除全部经既有 ViewModel 动作。
 //
 
 import SwiftUI
 
-/// 城市列表页。
-/// @MainActor：SwiftUI 只对 body 推断主 actor 隔离，init 与辅助成员
-/// 默认非隔离，触碰 @MainActor 的 ViewModel/搜索模型会挂编译（CI 实测）。
-/// SwiftUI 本就在主 actor 上构建/更新视图，整体标注是官方推荐模式。
 @MainActor
 struct CityListView: View {
 
-    /// 共享的视图模型（目录状态 + 动作）。
     let viewModel: WeatherViewModel
-
-    /// 搜索页状态机（进入搜索页时惰性创建，provider 注入生产实现）。
     @State private var searchModel: CitySearchModel
-
-    /// "至少保留一个城市"提示的瞬时可见性。
     @State private var showMinimumHint: Bool = false
-    /// 提示自动消失任务。
     @State private var minimumHintTask: Task<Void, Never>?
 
     init(viewModel: WeatherViewModel) {
@@ -38,25 +22,23 @@ struct CityListView: View {
     }
 
     var body: some View {
-        List {
-            // D-1 修复：改遍历 `displayCities`（收藏置顶的派生展示序），
-            // 使星标置顶真正生效。⚠️ 展示序 ≠ 存储序，故下方 move/delete 一律按 id。
-            ForEach(viewModel.directory.displayCities) { city in
-                row(city)
+        ScrollView {
+            LazyVStack(spacing: 14) {
+                ForEach(viewModel.directory.displayCities) { city in
+                    cityCard(city)
+                }
             }
-            .onMove { offsets, toOffset in
-                // offsets/toOffset 是 `displayCities` 展示序下标 → 走 id 基拖动。
-                viewModel.moveDisplayedCities(fromOffsets: offsets, toOffset: toOffset)
-            }
-            .onDelete { offsets in
-                handleDelete(offsets)
-            }
-            .listRowBackground(Theme.surface)
-            .listRowSeparatorTint(Theme.divider)
+            .padding(.horizontal, 18)
+            .padding(.top, 12)
+            .padding(.bottom, 72)
         }
-        .listStyle(.insetGrouped)
-        .scrollContentBackground(.hidden)
-        .background(Theme.background.ignoresSafeArea())
+        .scrollIndicators(.hidden)
+        .background(
+            LinearGradient(colors: [Theme.background,
+                                    Theme.surface.opacity(0.92)],
+                           startPoint: .top, endPoint: .bottom)
+                .ignoresSafeArea()
+        )
         .navigationTitle("城市管理")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -72,95 +54,137 @@ struct CityListView: View {
                 }
                 .accessibilityLabel("添加城市")
             }
-            ToolbarItem(placement: .topBarLeading) {
-                EditButton()
-            }
         }
         .safeAreaInset(edge: .bottom) {
             footer
         }
     }
 
-    // MARK: - 城市行
+    // MARK: - 城市卡片
 
-    /// 单行：名称 + 国家/省份 + 最近温度 + 选中 ✓。
-    private func row(_ city: City) -> some View {
-        HStack(alignment: .center, spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(city.name)
-                        .font(.system(size: Theme.FontSize.metric, weight: .semibold))
-                        .foregroundStyle(Theme.primaryText)
-                        .lineLimit(1)
-                    if city.isCurrentLocation {
-                        Image(systemName: "location.fill")
-                            .font(.system(size: 10))
-                            .foregroundStyle(Theme.accentSecondary)
+    private func cityCard(_ city: City) -> some View {
+        let snapshot = viewModel.snapshotsByCity[city.id]
+        let code = snapshot?.weatherCode ?? 2
+        let isDay = snapshot?.isDay ?? true
+        let palette = SolarSkyEngine.widgetGradient(weatherCode: code,
+                                                    isDay: isDay,
+                                                    isDark: false)
+        let selected = viewModel.directory.selectedID == city.id
+        let ridge = viewModel.terrainProfile?.ridgeProfile
+            ?? TerrainProfileEngine.ridgeProfile(type: .urbanPlain,
+                                                 relief: nil,
+                                                 latitude: city.latitude,
+                                                 longitude: city.longitude)
+
+        return Button {
+            Task { await viewModel.select(city.id) }
+        } label: {
+            ZStack(alignment: .bottomLeading) {
+                LinearGradient(colors: palette.colors, startPoint: .topLeading, endPoint: .bottomTrailing)
+                RadialGradient(colors: [palette.glow.opacity(0.35), .clear],
+                               center: .topTrailing, startRadius: 6, endRadius: 180)
+                TerrainSilhouetteShape(profile: ridge, verticalScale: 0.62, baseline: 0.04)
+                    .fill(
+                        LinearGradient(colors: [palette.tint.opacity(0.55), palette.tint.opacity(0.95)],
+                                       startPoint: .top, endPoint: .bottom)
+                    )
+                    .frame(height: 84)
+                    .frame(maxHeight: .infinity, alignment: .bottom)
+                    .allowsHitTesting(false)
+
+                HStack(alignment: .bottom) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            Text(city.name)
+                                .font(.system(size: 19, weight: .bold))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                                .shadow(color: .black.opacity(0.24), radius: 4, y: 1)
+                            if city.isCurrentLocation {
+                                Image(systemName: "location.fill")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(.white.opacity(0.9))
+                            }
+                            if selected {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .accessibilityLabel("当前选中")
+                            }
+                        }
+                        Text(subtitle(for: city, snapshot: snapshot))
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.84))
+                            .lineLimit(1)
+                        if let snapshot {
+                            Text(WMOCodeMapper.description(for: snapshot.weatherCode))
+                                .font(.system(size: 11))
+                                .foregroundStyle(.white.opacity(0.74))
+                                .lineLimit(1)
+                        }
+                    }
+                    Spacer(minLength: 8)
+                    VStack(alignment: .trailing, spacing: 6) {
+                        Button {
+                            viewModel.toggleFavorite(city.id)
+                        } label: {
+                            Image(systemName: city.isFavorite == true ? "star.fill" : "star")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(city.isFavorite == true
+                                                 ? Color(red: 1.0, green: 0.82, blue: 0.30)
+                                                 : Color.white.opacity(0.82))
+                                .frame(width: 30, height: 30)
+                                .background(.ultraThinMaterial, in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(city.isFavorite == true ? "取消收藏" : "收藏")
+
+                        Text(temperatureText(for: city))
+                            .font(.system(size: 38, weight: .thin))
+                            .monospacedDigit()
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                            .shadow(color: .black.opacity(0.24), radius: 6, y: 2)
                     }
                 }
-                Text(subtitle(for: city))
-                    .font(.system(size: Theme.FontSize.caption))
-                    .foregroundStyle(Theme.secondaryText)
-                    .lineLimit(1)
+                .padding(16)
             }
-
-            Spacer(minLength: 8)
-
-            // AC-B16：会话内"最近一次已知温度"，无则 "--"（冷启动）。
-            Text(temperatureText(for: city))
-                .font(.system(size: Theme.FontSize.metric, weight: .medium))
-                .foregroundStyle(Theme.accent)
-                .lineLimit(1)
-
-            if viewModel.directory.selectedID == city.id {
-                Image(systemName: "checkmark")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(Theme.accent)
-                    .accessibilityLabel("当前选中")
-            }
-
-            // A2-6：收藏星标按钮（☆/★）。点击只切换收藏，不触发选中。
+            .frame(height: 128)
+            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .stroke(selected ? Color.white.opacity(0.92) : Color.white.opacity(0.28),
+                            lineWidth: selected ? 1.8 : 0.8)
+            )
+            .shadow(color: .black.opacity(0.18), radius: 12, y: 6)
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
             Button {
                 viewModel.toggleFavorite(city.id)
             } label: {
-                Image(systemName: city.isFavorite == true ? "star.fill" : "star")
-                    .font(.system(size: 14))
-                    .foregroundStyle(city.isFavorite == true ? Color(red: 0.95, green: 0.78, blue: 0.24) : Theme.secondaryText)
+                Label(city.isFavorite == true ? "取消收藏" : "收藏置顶", systemImage: "star")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(city.isFavorite == true ? "取消收藏" : "收藏")
+            Button(role: .destructive) {
+                deleteCity(city)
+            } label: {
+                Label("删除城市", systemImage: "trash")
+            }
         }
-        .padding(.vertical, 2)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            Task { await viewModel.select(city.id) }
-        }
+        .accessibilityLabel("\(city.name)，\(subtitle(for: city, snapshot: snapshot))，\(temperatureText(for: city))")
     }
 
-    // MARK: - 删除
+    // MARK: - 删除 / 提示
 
-    /// 左滑删除：仅剩 1 项时给出提示且不执行（AC-B11）。
-    ///
-    /// `offsets` 是 SwiftUI `.onDelete` 给出的 **`displayCities` 展示序下标**。
-    /// offset → id 的解析已下沉到 `CityDirectory.cityIDs(atDisplayOffsets:)`（Core 纯函数），
-    /// 视图不再自持一份解析逻辑，避免与单测共享同一套错误假设（真实数据丢失缺陷的根因）。
-    private func handleDelete(_ offsets: IndexSet) {
-        // 数量判据用展示集合（顺序无关，但与下方解析同源，保持一致）。
+    private func deleteCity(_ city: City) {
         guard viewModel.directory.displayCities.count > 1 else {
             triggerMinimumHint()
             return
         }
-        let ids = viewModel.directory.cityIDs(atDisplayOffsets: offsets)
-        Task {
-            for id in ids {
-                await viewModel.remove(id)
-            }
-        }
+        Task { await viewModel.remove(city.id) }
     }
 
-    /// "至少保留一个城市"提示：显示 2 秒后自动消失。
-    /// 注意：方法名不能与 @State 属性 `showMinimumHint` 同名（CI 实测会触发
-    /// invalid redeclaration），故方法用 trigger 前缀区分。
     private func triggerMinimumHint() {
         minimumHintTask?.cancel()
         showMinimumHint = true
@@ -171,46 +195,43 @@ struct CityListView: View {
         }
     }
 
-    // MARK: - 底部提示
-
     private var footer: some View {
         VStack(spacing: 4) {
             if showMinimumHint {
                 Text("至少保留一个城市")
-                    .font(.system(size: Theme.FontSize.caption, weight: .medium))
+                    .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(Theme.accentSecondary)
             } else {
-                Text("拖动排序 · 左滑删除 · 点击切换")
-                    .font(.system(size: Theme.FontSize.footnote))
+                Text("左右滑动主屏切城 · 长按卡片收藏或删除")
+                    .font(.system(size: 11))
                     .foregroundStyle(Theme.secondaryText)
             }
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 8)
-        .background(Theme.background)
+        .background(.ultraThinMaterial)
     }
 
     // MARK: - 取值
 
-    /// 副标题：country · admin1（nil 安全，绝不渲染 "null"，AC-B20）；
-    /// 两者都缺 → IANA 时区或 "--"。
-    private func subtitle(for city: City) -> String {
-        var parts: [String] = []
-        if let country = city.country { parts.append(country) }
-        if let admin1 = city.admin1 { parts.append(admin1) }
-        if parts.isEmpty, let timeZone = city.timeZoneIdentifier {
-            parts.append(timeZone)
+    private func subtitle(for city: City, snapshot: WeatherSnapshot?) -> String {
+        if let snapshot {
+            let title = snapshot.location.displayCityTitle
+            if let street = snapshot.location.displayStreetSubtitle {
+                return "\(title) · \(street)"
+            }
+            if !title.isEmpty { return title }
         }
+        var parts: [String] = []
+        if let country = city.country, !country.isEmpty { parts.append(country) }
+        if let admin = city.admin1, !admin.isEmpty { parts.append(admin) }
+        if parts.isEmpty, let tz = city.timeZoneIdentifier { parts.append(tz) }
         return parts.isEmpty ? "--" : parts.joined(separator: " · ")
     }
 
-    /// 「23°」或「--」（AC-B16）。
-    ///
-    /// 🔴 v1.6：温度可选 —— nil（没测到）与「无快照」同口径，都显示 `--`。
-    ///   **绝不**显示 `0°`：那会让用户以为此地真的是 0℃。
     private func temperatureText(for city: City) -> String {
         guard let snapshot = viewModel.snapshotsByCity[city.id],
-              let celsius = snapshot.temperature, celsius.isFinite else { return "--" }
+              let celsius = snapshot.temperature, celsius.isFinite else { return "--°" }
         return "\(Int(celsius.rounded()))°"
     }
 }

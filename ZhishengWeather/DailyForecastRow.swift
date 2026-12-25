@@ -27,6 +27,9 @@ struct DailyForecastRow: View {
     /// 时间渲染时区（D-4）。默认设备时区；由 DailyForecastSection / FifteenDayView
     /// 透传 VM 的 `selectedTimeZone`。声明为**默认参数**，既有调用点保持源码兼容。
     var timeZone: TimeZone = .current
+    /// 当前 7/15 天全局最低/最高温（用于全周归一化温度区间条）；nil → 不渲染区间条。
+    var weekMin: Double? = nil
+    var weekMax: Double? = nil
 
     /// 本行展开态（逐行独立，AC-A2-16）。
     @State private var expanded: Bool = false
@@ -77,6 +80,11 @@ struct DailyForecastRow: View {
                 .font(.system(size: Theme.FontSize.caption))
                 .foregroundStyle(Theme.primaryText)
                 .lineLimit(1)
+                .layoutPriority(-1)
+
+            if let weekMin, let weekMax, weekMax > weekMin {
+                temperatureRangeBar(min: weekMin, max: weekMax)
+            }
 
             Spacer(minLength: 8)
 
@@ -95,6 +103,36 @@ struct DailyForecastRow: View {
                 .monospacedDigit()
                 .frame(minWidth: 56, alignment: .trailing)
         }
+    }
+
+    /// 全周归一化温度区间条：条带起止 = 本日最低/最高在全局温标上的位置，
+    /// 蓝→橙渐变；宽度 44pt，保证 iPhone SE 375pt 不溢出。
+    private func temperatureRangeBar(min weekMin: Double, max weekMax: Double) -> some View {
+        let span = max(weekMax - weekMin, 0.001)
+        let lower = min(max((day.tempMin - weekMin) / span, 0), 1)
+        let upper = min(max((day.tempMax - weekMin) / span, 0), 1)
+        let barWidth: CGFloat = 44
+        let segmentWidth = max(6, barWidth * CGFloat(upper - lower))
+        return GeometryReader { _ in
+            ZStack(alignment: .leading) {
+                Capsule(style: .continuous)
+                    .fill(Theme.divider.opacity(0.55))
+                Capsule(style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [Color(red: 0.24, green: 0.58, blue: 0.98),
+                                     Color(red: 0.33, green: 0.80, blue: 0.72),
+                                     Color(red: 1.0, green: 0.62, blue: 0.24)],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                    )
+                    .frame(width: segmentWidth)
+                    .offset(x: min(barWidth * CGFloat(lower), barWidth - segmentWidth))
+            }
+        }
+        .frame(width: barWidth, height: 6)
+        .accessibilityHidden(true)
     }
 
     // MARK: - 展开详情（AC-A2-15）

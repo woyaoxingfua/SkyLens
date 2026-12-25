@@ -64,3 +64,28 @@ enum Theme {
     /// 卡片圆角（统一为现代圆润 18pt）。
     static let cornerRadius: CGFloat = 18
 }
+
+// MARK: - 环境化主题（@Environment(\.weatherTheme)）
+//
+// 迁移说明：`Theme.activePalette` 仅为既有单测/旧视图保留兼容读取；
+// 主 App 由 RootView 注入 `.weatherTheme(palette)`，新视图与切换外观时的
+// 重绘通过环境值传播，不再用 `.id()` 强拆整棵视图树。
+
+private struct WeatherThemeEnvironmentKey: EnvironmentKey {
+    static let defaultValue: ThemePalette = .dark
+}
+
+extension EnvironmentValues {
+    /// 当前生效的天气视觉主题（背景/表面/强调/文字/分隔线 7 token）。
+    var weatherTheme: ThemePalette {
+        get { self[WeatherThemeEnvironmentKey.self] }
+        set { self[WeatherThemeEnvironmentKey.self] = newValue }
+    }
+}
+
+extension View {
+    /// 注入天气主题（不重建视图身份、不打断手势与动画）。
+    func weatherTheme(_ palette: ThemePalette) -> some View {
+        environment(\.weatherTheme, palette)
+    }
+}

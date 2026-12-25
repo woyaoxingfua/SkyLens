@@ -106,22 +106,21 @@ struct MinutelyPrecipitationCard: View {
     // MARK: - 标题（粒度诚实标注）
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 6) {
-                Image(systemName: "cloud.rain.fill")
-                    .font(.system(size: 13))
-                    .foregroundStyle(Theme.accentSecondary)
-                Text("短时降水")
-                    .font(.system(size: Theme.FontSize.sectionTitle, weight: .semibold))
-                    .foregroundStyle(Theme.primaryText)
-            }
-            // AC-B1-7（事实更正·已实测验证）：中国等非原生覆盖区的 minutely_15 为
-            // **逐小时插值到 15 分钟网格**，**非实况外推 / nowcast**。
-            // 文案必须明示来源与免责，**禁止**「分钟级」措辞；
-            // ⚠️ 数组长度无法区分原生/插值，绝不可据此推断数据质量。
-            Text("未来 2 小时 · 15 分钟粒度 · 由逐小时插值，非实况外推")
-                .font(.system(size: Theme.FontSize.footnote))
-                .foregroundStyle(Theme.secondaryText)
+        HStack(spacing: 6) {
+            Image(systemName: "cloud.rain.fill")
+                .font(.system(size: 13))
+                .foregroundStyle(Theme.accentSecondary)
+            Text("短时降水")
+                .font(.system(size: Theme.FontSize.sectionTitle, weight: .semibold))
+                .foregroundStyle(Theme.primaryText)
+            Spacer(minLength: 4)
+            // 长段工程说明收纳到 (i) 弹窗，保持主屏清爽但一键可读。
+            InfoPopoverButton(
+                title: "短时降水说明",
+                message: "未来 2 小时 · 15 分钟粒度 · 由逐小时插值，非实况外推。"
+                    + "中国等非原生覆盖区的 minutely_15 并非实况外推/nowcast，"
+                    + "仅作趋势参考；请以官方预警与临近实况为准。"
+            )
         }
     }
 

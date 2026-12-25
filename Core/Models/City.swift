@@ -37,6 +37,12 @@ struct City: Codable, Equatable, Identifiable, Sendable {
     /// → 解码 nil、不失败（F-A-9 / A1 §2.1 同款纪律，禁手写 `init(from:)`）。
     /// 置顶展示由 `CityDirectory.displayCities` 读取时稳定排序实现，不改写本数组。
     var isFavorite: Bool? = nil
+    /// 地级市 / 直辖市（如“深圳市”“北京市”）。
+    var locality: String? = nil
+    /// 区 / 县（如“南山区”“朝阳区”）。
+    var subLocality: String? = nil
+    /// 街道 / 镇 / 道路（如“粤海街道”）。
+    var street: String? = nil
 
     /// 由字段构造（id 由 `makeID` 规范化生成）。
     /// - Parameters:
@@ -48,7 +54,8 @@ struct City: Codable, Equatable, Identifiable, Sendable {
     ///   - admin1: 省份（可缺）。
     ///   - timeZoneIdentifier: IANA 时区（可缺）。
     init(name: String, latitude: Double, longitude: Double, isCurrentLocation: Bool,
-         country: String? = nil, admin1: String? = nil, timeZoneIdentifier: String? = nil) {
+         country: String? = nil, admin1: String? = nil, timeZoneIdentifier: String? = nil,
+         locality: String? = nil, subLocality: String? = nil, street: String? = nil) {
         self.id = Self.makeID(latitude: latitude, longitude: longitude)
         self.name = name
         self.latitude = latitude
@@ -57,6 +64,9 @@ struct City: Codable, Equatable, Identifiable, Sendable {
         self.country = country
         self.admin1 = admin1
         self.isCurrentLocation = isCurrentLocation
+        self.locality = locality
+        self.subLocality = subLocality
+        self.street = street
     }
 
     // MARK: - 规范化 id（全项目唯一入口）
@@ -86,6 +96,13 @@ struct City: Codable, Equatable, Identifiable, Sendable {
         LocationInfo(name: name,
                      latitude: latitude,
                      longitude: longitude,
-                     isFallback: false)
+                     isFallback: false,
+                     country: country,
+                     administrativeArea: admin1,
+                     // 搜索候选（GeocodingMapper）历史上只写 name + admin1；
+                     // 缺 locality 时用 name 兜底，避免主屏把「杭州」显示成「浙江」。
+                     locality: locality ?? name,
+                     subLocality: subLocality,
+                     street: street)
     }
 }

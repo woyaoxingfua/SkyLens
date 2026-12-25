@@ -71,30 +71,72 @@ struct CityDirectory: Equatable, Sendable {
 
         // 规则 2：已有"当前位置"项 → 一律就地更新（优先级最高，见 doc 注释）。
         if let index = cities.firstIndex(where: { $0.isCurrentLocation }) {
-            // id 与坐标完全一致 → 无变化。
-            guard cities[index].id != newID
-                    || cities[index].latitude != location.latitude
-                    || cities[index].longitude != location.longitude else { return false }
+            // 反地理编码得到展示名与行政区划元数据；缺测保持 nil（绝不补空串/假值）。
+            let title = location.displayCityTitle
+            // id、坐标与元数据完全一致 → 无变化。
+            let unchanged = cities[index].id == newID
+                && cities[index].latitude == location.latitude
+                && cities[index].longitude == location.longitude
+                && cities[index].name == title
+                && cities[index].country == location.country
+                && cities[index].admin1 == location.administrativeArea
+                && cities[index].locality == location.locality
+                && cities[index].subLocality == location.subLocality
+                && cities[index].street == location.street
+            guard !unchanged else { return false }
             let oldID = cities[index].id
             cities[index].id = newID
             cities[index].latitude = location.latitude
             cities[index].longitude = location.longitude
+            cities[index].name = title
+            cities[index].country = location.country
+            cities[index].admin1 = location.administrativeArea
+            cities[index].locality = location.locality
+            cities[index].subLocality = location.subLocality
+            cities[index].street = location.street
             if selectedID == oldID {
                 selectedID = newID
             }
             return true
         }
 
-        // 规则 3：无"当前位置"项，id 命中已有城市（手动城市重合，Q5）→ no-op。
-        if cities.contains(where: { $0.id == newID }) {
-            return false
+        // 规则 3：无"当前位置"项，id 命中已有城市（手动城市重合，Q5）→
+        // 不新增、不改名、不改成当前位置项；但把定位解析到的行政区/街道补进该城市。
+        if let index = cities.firstIndex(where: { $0.id == newID }) {
+            var changed = false
+            if cities[index].country == nil, let value = location.country {
+                cities[index].country = value
+                changed = true
+            }
+            if cities[index].admin1 == nil, let value = location.administrativeArea {
+                cities[index].admin1 = value
+                changed = true
+            }
+            if cities[index].locality == nil, let value = location.locality {
+                cities[index].locality = value
+                changed = true
+            }
+            if cities[index].subLocality == nil, let value = location.subLocality {
+                cities[index].subLocality = value
+                changed = true
+            }
+            if cities[index].street == nil, let value = location.street {
+                cities[index].street = value
+                changed = true
+            }
+            return changed
         }
 
         // 规则 4：列表尾部新增（保持至多一项不变式）。
-        let city = City(name: "当前位置",
+        let city = City(name: location.displayCityTitle,
                         latitude: location.latitude,
                         longitude: location.longitude,
-                        isCurrentLocation: true)
+                        isCurrentLocation: true,
+                        country: location.country,
+                        admin1: location.administrativeArea,
+                        locality: location.locality,
+                        subLocality: location.subLocality,
+                        street: location.street)
         cities.append(city)
         return true
     }

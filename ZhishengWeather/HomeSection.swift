@@ -17,6 +17,11 @@
 
 import Foundation
 
+extension Notification.Name {
+    /// 首页区块顺序 / 隐藏集合变化（设置页写入 → 主屏观察后即时重排）。
+    static let homeSectionOrderDidChange = Notification.Name("zs.weather.homeSectionOrderDidChange")
+}
+
 /// 主屏可排序/可隐藏区块（顺序 = 主屏默认顺序）。
 enum HomeSection: String, CaseIterable, Identifiable, Sendable {
     case yesterday      // A1-5 昨日对比行
@@ -70,6 +75,7 @@ struct HomeSectionOrder {
     /// 保存顺序（全量，含已隐藏项——隐藏状态另由隐藏集合管理，见 `hidden()`）。
     func save(_ order: [HomeSection]) {
         defaults.set(order.map(\.rawValue), forKey: HomeSection.storageKey)
+        NotificationCenter.default.post(name: .homeSectionOrderDidChange, object: nil)
     }
 
     /// 读取隐藏集合。
@@ -84,12 +90,14 @@ struct HomeSectionOrder {
     func saveHidden(_ hidden: Set<HomeSection>) {
         defaults.set(hidden.map(\.rawValue).sorted(),
                      forKey: HomeSection.storageKey + ".hidden")
+        NotificationCenter.default.post(name: .homeSectionOrderDidChange, object: nil)
     }
 
     /// 恢复默认（清两个键，AC-A2-22）。
     func reset() {
         defaults.removeObject(forKey: HomeSection.storageKey)
         defaults.removeObject(forKey: HomeSection.storageKey + ".hidden")
+        NotificationCenter.default.post(name: .homeSectionOrderDidChange, object: nil)
     }
 
     // MARK: - 生产默认实例（static 便捷 API 的薄壳）

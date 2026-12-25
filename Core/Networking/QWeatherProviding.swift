@@ -81,6 +81,18 @@ protocol QWeatherProviding: Sendable {
     func fetchCityLookup(latitude: Double,
                          longitude: Double,
                          number: Int) async throws -> QWeatherResolvedPlaces
+
+    /// 取回实况（`/weather/v1/current/{lat}/{lon}`；可选要求，旧测试桩无需改动）。
+    func fetchCurrent(latitude: Double,
+                      longitude: Double) async throws -> QWeatherCurrent
+}
+
+extension QWeatherProviding {
+    /// 默认实现：未实现实况的旧桩抛「未配置/未提供」，不返回假数据。
+    func fetchCurrent(latitude: Double,
+                      longitude: Double) async throws -> QWeatherCurrent {
+        throw WeatherError.dataMissing("该和风取数实现未提供实况能力")
+    }
 }
 
 /// 基于和风天气 Web API 的取数实现。
@@ -193,6 +205,28 @@ actor QWeatherService: QWeatherProviding {
         // ③ 解码 → 映射（顶层 `location` + `refer`，见 `QWeatherMapper.mapCityLookup`）。
         return QWeatherMapper.mapCityLookup(
             try ResponseDecoding.decode(QWeatherCityResponse.self, from: data))
+    }
+
+    /// 取回实况（支持顶层直接形态与 `now` 包装形态）。
+    func fetchCurrent(latitude: Double, longitude: Double) async throws -> QWeatherCurrent {
+        let token = try await resolveToken()
+        let host = try apiHost()
+        guard let url = QWeatherEndpoint.currentURL(apiHost: host,
+                                                    latitude: latitude,
+                                                    longitude: longitude) else {
+            throw WeatherError.badURL
+        }
+        let data = try await performRequest(url: url, token: token)
+        if let envelope = try? ResponseDecoding.decode(QWeatherCurrentEnvelopeResponse.self,
+                                                       from: data),
+           let current = QWeatherMapper.mapCurrent(envelope) {
+            return current
+        }
+        let direct = try ResponseDecoding.decode(QWeatherCurrentDirectResponse.self, from: data)
+        guard let current = QWeatherMapper.mapCurrent(direct) else {
+            throw WeatherError.dataMissing("和风实况响应无有效字段")
+        }
+        return current
     }
 
     // MARK: - Private

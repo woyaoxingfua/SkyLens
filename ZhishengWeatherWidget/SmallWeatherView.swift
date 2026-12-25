@@ -27,6 +27,12 @@ struct SmallWeatherView: View {
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(Theme.secondaryText)
                 .lineLimit(1)
+            if let streetName {
+                Text(streetName)
+                    .font(.system(size: 9, weight: .medium))
+                    .foregroundStyle(Theme.secondaryText.opacity(0.85))
+                    .lineLimit(1)
+            }
 
             Spacer(minLength: 0)
 
@@ -69,7 +75,8 @@ struct SmallWeatherView: View {
         .widgetBackground {
             entry.backgroundStyle.backgroundView(weatherCode: weatherCode,
                                                  isDay: isDay,
-                                                 colorScheme: colorScheme)
+                                                 colorScheme: colorScheme,
+                                                 terrain: entry.payload?.terrainProfile)
         }
         // ⚠️ 必须 `.unredacted()`：系统占位渲染会套一层
         // `redacted(reason: .placeholder)`，把整棵内容树涂成点阵方块 ——
@@ -86,6 +93,10 @@ struct SmallWeatherView: View {
         // 实例目标城市优先（固定城市无匹配快照时也显示所配城市名），
         // 回退快照 location（placeholder 预览路径）。
         entry.displayCityName ?? "—"
+    }
+
+    private var streetName: String? {
+        snapshot?.location.displayStreetSubtitle
     }
 
     /// 🔴 v1.6：`temperature` 可选 → nil 走 `currentTemperatureText` 的 `--°` 分支，

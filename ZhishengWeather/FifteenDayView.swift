@@ -25,6 +25,9 @@ struct FifteenDayView: View {
     var timeZone: TimeZone = .current
 
     var body: some View {
+        let allDays = snapshot.daily ?? []
+        let allMin = allDays.map(\.tempMin).min()
+        let allMax = allDays.map(\.tempMax).max()
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 // 昨天（压暗显示，AC-A2-26）。
@@ -41,7 +44,9 @@ struct FifteenDayView: View {
                     DailyForecastRow(day: day,
                                      latitude: latitude,
                                      longitude: longitude,
-                                     timeZone: timeZone)
+                                     timeZone: timeZone,
+                                     weekMin: allMin,
+                                     weekMax: allMax)
                 }
             }
             .padding(.horizontal, 20)

@@ -163,6 +163,30 @@ final class CityDirectoryTests: XCTestCase {
                        "手动城市不因 upsert 变为当前位置项")
     }
 
+    func testUpsertOverlappingManualCityMergesMetadataWithoutRenaming() {
+        var directory = CityDirectory.initial()
+        XCTAssertTrue(directory.add(city("杭州", lat: 30.25, lon: 120.17)))
+        let resolved = LocationInfo(name: "当前位置",
+                                    latitude: 30.251,
+                                    longitude: 120.172,
+                                    isFallback: false,
+                                    country: "中国",
+                                    administrativeArea: "浙江省",
+                                    locality: "杭州市",
+                                    subLocality: "西湖区",
+                                    street: "灵隐街道")
+
+        let changed = directory.upsertCurrentLocation(resolved)
+
+        XCTAssertTrue(changed)
+        XCTAssertEqual(directory.cities.count, 2, "仍不新增重复项")
+        XCTAssertEqual(directory.cities.last?.name, "杭州", "不得覆盖用户手动城市名")
+        XCTAssertFalse(directory.cities.last?.isCurrentLocation ?? true)
+        XCTAssertEqual(directory.cities.last?.locality, "杭州市")
+        XCTAssertEqual(directory.cities.last?.subLocality, "西湖区")
+        XCTAssertEqual(directory.cities.last?.street, "灵隐街道")
+    }
+
     // MARK: - ⑨ upsert：isFallback=true → no-op（AC-B3）
 
     func testUpsertFallbackLocationIsNoOp() {

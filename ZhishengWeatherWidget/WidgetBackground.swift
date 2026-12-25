@@ -62,42 +62,69 @@ extension WidgetBackgroundStyle {
     @ViewBuilder
     func backgroundView(weatherCode: Int = -1,
                         isDay: Bool = true,
-                        colorScheme: ColorScheme = .light) -> some View {
+                        colorScheme: ColorScheme = .light,
+                        terrain: TerrainProfile? = nil) -> some View {
         let isDark = (colorScheme == .dark)
+        // 天光渐变由 weatherCode × isDay 驱动（不再忽略这两个入参）。
+        let sky = SolarSkyEngine.widgetGradient(weatherCode: weatherCode,
+                                                isDay: isDay,
+                                                isDark: isDark)
+        let ridge = terrain?.ridgeProfile ?? []
         switch self {
         case .opaque:
-            isDark
-                ? Color(red: 0.08, green: 0.11, blue: 0.19)
-                : Color(red: 0.98, green: 0.99, blue: 1.0)
-        case .glass:
-            LinearGradient(
-                colors: isDark
-                    ? [Color(red: 0.08, green: 0.16, blue: 0.30),
-                       Color(red: 0.05, green: 0.09, blue: 0.18)]
-                    : [Color(red: 0.72, green: 0.87, blue: 0.99),
-                       Color(red: 0.90, green: 0.96, blue: 1.0)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-        case .transparent:
             ZStack {
-                LinearGradient(
-                    colors: isDark
-                        ? [Color(red: 0.14, green: 0.14, blue: 0.28),
-                           Color(red: 0.06, green: 0.12, blue: 0.24)]
-                        : [Color(red: 0.86, green: 0.90, blue: 0.98),
-                           Color(red: 0.95, green: 0.93, blue: 0.98)],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-                Color.clear.background(.ultraThinMaterial)
+                (isDark ? Color(red: 0.055, green: 0.075, blue: 0.13)
+                        : Color(red: 0.96, green: 0.975, blue: 0.995))
+                sky.colors.last?.opacity(isDark ? 0.30 : 0.22) ?? Color.clear
             }
+        case .glass:
+            WidgetSkyBackdrop(sky: sky, isDark: isDark, ridge: ridge, showsMaterial: false)
+        case .transparent:
+            WidgetSkyBackdrop(sky: sky, isDark: isDark, ridge: ridge, showsMaterial: true)
         }
     }
 
     /// 无参数默认属性（保留旧调用点兼容）。
     var backgroundView: some View {
         backgroundView(weatherCode: -1, isDay: true, colorScheme: .light)
+    }
+}
+
+/// 小组件桌面背景：连续天光渐变 + 顶部柔和光晕 + 本地地形剪影。
+private struct WidgetSkyBackdrop: View {
+    let sky: (colors: [Color], glow: Color, tint: Color)
+    let isDark: Bool
+    let ridge: [Double]
+    let showsMaterial: Bool
+
+    var body: some View {
+        ZStack {
+            LinearGradient(colors: sky.colors,
+                           startPoint: .top,
+                           endPoint: .bottom)
+            RadialGradient(colors: [sky.glow.opacity(isDark ? 0.30 : 0.42), .clear],
+                           center: .topTrailing,
+                           startRadius: 4,
+                           endRadius: 220)
+            TerrainSilhouetteShape(profile: ridge, verticalScale: 0.52, baseline: 0.06)
+                .fill(
+                    LinearGradient(colors: [sky.tint.opacity(0.72), sky.tint.opacity(0.96)],
+                                   startPoint: .top,
+                                   endPoint: .bottom)
+                )
+                .frame(maxHeight: .infinity, alignment: .bottom)
+                .frame(height: 96)
+                .offset(y: 44)
+                .allowsHitTesting(false)
+            if showsMaterial {
+                Rectangle().fill(.ultraThinMaterial).opacity(0.55)
+            }
+            // 轻微高光描边，保证明亮天空/深色夜空下文字对比度稳定。
+            LinearGradient(colors: [Color.white.opacity(isDark ? 0.10 : 0.32), .clear],
+                           startPoint: .top,
+                           endPoint: .center)
+        }
+        .ignoresSafeArea()
     }
 }
 

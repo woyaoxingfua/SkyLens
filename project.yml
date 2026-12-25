@@ -64,8 +64,8 @@ options:
 
 settings:
   base:
-    MARKETING_VERSION: "0.2.0"
-    CURRENT_PROJECT_VERSION: "200"
+    MARKETING_VERSION: "0.3.0"
+    CURRENT_PROJECT_VERSION: "300"
     SWIFT_VERSION: "5.9"
     IPHONEOS_DEPLOYMENT_TARGET: "17.0"
     # 显式锁定为 minimal，避免 Xcode 版本漂移导致并发检查升级、进而令
@@ -81,6 +81,8 @@ targets:
     platform: iOS
     sources:
       - path: ZhishengWeather
+        # Phase 1 共享大气引擎：ZhishengWeather/WeatherAtmosphere/*.swift 与
+        # AtmosphereShaders.metal 经递归源路径自动加入 App target。
       - path: Core
       - path: Assets.xcassets
     settings:
@@ -112,6 +114,8 @@ targets:
         #   拦住这个回归的测试见 ZhishengWeatherTests/AppIconBuildProductTests.swift。
         ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "AppIcon-Jade AppIcon-Rain"
     dependencies:
+      - sdk: MapKit.framework
+      - sdk: CoreMotion.framework
       - target: ZhishengWeatherWidget
         embed: true
 

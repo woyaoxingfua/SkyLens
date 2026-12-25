@@ -125,6 +125,7 @@ final class GeocodingTests: XCTestCase {
         XCTAssertEqual(city.country, "中国")
         XCTAssertEqual(city.admin1, "浙江")
         XCTAssertEqual(city.timeZoneIdentifier, "Asia/Shanghai")
+        XCTAssertEqual(city.locality, "杭州", "搜索城市应写入市名，避免展示时回退成省份")
         XCTAssertFalse(city.isCurrentLocation, "搜索候选一律不是'当前位置'项")
     }
 

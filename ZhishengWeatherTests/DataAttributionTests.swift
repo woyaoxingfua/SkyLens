@@ -229,7 +229,9 @@ final class DataAttributionTests: XCTestCase {
     func testNoUnwiredPaidSourcesInAttribution() {
         let text = DataAttribution.unifiedStatement
             + DataAttribution.allEntries.map(\.displayName).joined()
-        for forbidden in ["彩云", "Caiyun", "心知", "XinZhi"] {
+        // 彩云已于本轮接入（SourceID.caiyun + SourceDirectory 登记 + 主辅路由），
+        // 不再属于「未接入」；仍未接入的付费源继续禁止出现在署名中。
+        for forbidden in ["心知", "XinZhi"] {
             XCTAssertFalse(text.contains(forbidden),
                            "署名里出现了未接入的付费源「\(forbidden)」—— "
                            + "列没用过的源等于虚假署名")
@@ -251,6 +253,9 @@ final class DataAttributionTests: XCTestCase {
         // 第十源USGS 地震：已接线 → 同样必须署名。
         XCTAssertTrue(text.contains("USGS"),
                       "USGS 地震已于 2026-10-08 接线，署名里必须有它")
+        // 第十一源彩云天气：已接线（SourceID.caiyun）→ 必须署名。
+        XCTAssertTrue(text.contains("彩云"),
+                      "彩云天气已接入并进入 SourceDirectory，署名里必须有它")
     }
 
     // MARK: - 辅助
