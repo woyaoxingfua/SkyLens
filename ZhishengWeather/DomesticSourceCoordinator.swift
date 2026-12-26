@@ -16,6 +16,23 @@ final class DomesticSourceCoordinator {
     private let qWeather: any QWeatherProviding
     private let health: SourceHealthTracker
 
+    // Preserve the original DTOs for the comparison card, without re-requesting both endpoints.
+    struct CardForecast {
+        let latitude: Double
+        let longitude: Double
+        let revision: Int
+        let fetchedAt: Date
+        let daily: QWeatherDailyForecast
+        let hourly: QWeatherHourlyForecast
+
+        func matches(latitude: Double, longitude: Double, revision: Int, now: Date) -> Bool {
+            let age = now.timeIntervalSince(fetchedAt)
+            return self.latitude == latitude && self.longitude == longitude
+                && self.revision == revision && age >= 0 && age < 300
+        }
+    }
+    private(set) var cardForecast: CardForecast?
+
     init(store: SourceCredentialStore,
          qWeather: (any QWeatherProviding)? = nil,
          health: SourceHealthTracker? = nil) {
@@ -58,6 +75,12 @@ final class DomesticSourceCoordinator {
                                                    timeZone: timeZone))
             default:
                 continue
+            }
+            if case .success(let data) = results.last,
+               PrimarySourceRouter.standalone(data, location: LocationInfo(name: "", latitude: latitude,
+                                                                          longitude: longitude, isFallback: false),
+                                               now: now, timeZone: timeZone) != nil {
+                break
             }
         }
         return results
@@ -129,6 +152,7 @@ final class DomesticSourceCoordinator {
                             error: .dataMissing("未配置和风天气凭据"))
         }
         do {
+            let revision = store.revision
             let current = try await qWeather.fetchCurrent(latitude: latitude,
                                                           longitude: longitude)
             let client = qWeather
@@ -144,13 +168,12 @@ final class DomesticSourceCoordinator {
             }
             let dailyDTO = Self.value(dailyResult)
             let hourlyDTO = Self.value(hourlyResult)
+            if let dailyDTO, let hourlyDTO, revision == store.revision, !Task.isCancelled {
+                cardForecast = CardForecast(latitude: latitude, longitude: longitude, revision: revision,
+                                            fetchedAt: now, daily: dailyDTO, hourly: hourlyDTO)
+            }
             let realtime = Self.realtime(from: current)
-            let hourly = hourlyDTO.flatMap {
-                Self.hourly(from: $0, now: now, timeZone: timeZone)
-            }
-            let daily = dailyDTO.flatMap {
-                Self.daily(from: $0, now: now, timeZone: timeZone)
-            }
+            let (hourly, daily) = await Self.convert(hourlyDTO, dailyDTO, now: now, timeZone: timeZone)
             return .success(DomesticWeatherData(
                 sourceID: .qWeather,
                 realtime: realtime,
@@ -164,6 +187,18 @@ final class DomesticSourceCoordinator {
         } catch {
             return .failure(sourceID: .qWeather, error: Self.weatherError(error))
         }
+    }
+
+    nonisolated private static func convert(_ hourlyDTO: QWeatherHourlyForecast?,
+                                             _ dailyDTO: QWeatherDailyForecast?, now: Date,
+                                             timeZone: TimeZone) async -> ([HourlyPoint]?, [DailyForecast]?) {
+            let hourly = hourlyDTO.flatMap {
+                Self.hourly(from: $0, now: now, timeZone: timeZone)
+            }
+            let daily = dailyDTO.flatMap {
+                Self.daily(from: $0, now: now, timeZone: timeZone)
+            }
+            return (hourly, daily)
     }
 
     // MARK: - 和风领域 → 统一国内数据
@@ -220,7 +255,7 @@ final class DomesticSourceCoordinator {
         return status == 401 || status == 403 || status == 429
     }
 
-    private static func realtime(from current: QWeatherCurrent) -> DomesticRealtime {
+    static func realtime(from current: QWeatherCurrent) -> DomesticRealtime {
         let humidity: Int? = current.humidityFraction.map { value in
             let percent = value <= 1.0 ? value * 100.0 : value
             return Int(min(max(percent, 0), 100).rounded())
@@ -242,11 +277,14 @@ final class DomesticSourceCoordinator {
             isDay: current.isDay,
             precipitation: current.precipitationMM,
             uvIndex: current.uvIndex,
-            cloudCover: cloud
+            cloudCover: cloud,
+            dewPoint: current.dewPoint,
+            windGusts: current.windGusts,
+            qWeatherObservation: current.details
         )
     }
 
-    private static func hourly(from forecast: QWeatherHourlyForecast,
+    nonisolated static func hourly(from forecast: QWeatherHourlyForecast,
                                now: Date,
                                timeZone: TimeZone) -> [HourlyPoint]? {
         let offset = timeZone.secondsFromGMT(for: now)
@@ -267,20 +305,23 @@ final class DomesticSourceCoordinator {
                 weatherCode: code,
                 precipitationProbability: probability,
                 precipitation: hour.precipitation?.amount?.value,
-                windSpeed: wind?.speed?.value,
-                windGusts: hour.windGust?.value,
+                windSpeed: QWeatherUnits.speed(wind?.speed?.value, wind?.speed?.unit),
+                windGusts: QWeatherUnits.speed(hour.windGust?.value, hour.windGust?.unit),
                 apparentTemperature: hour.feelsLike?.value,
                 windDirection: wind?.direction?.degree,
                 uvIndex: hour.uvIndex,
-                visibility: hour.visibility?.value.map { $0 * 1000.0 },
-                freezingLevelHeight: nil
+                visibility: QWeatherUnits.visibility(hour.visibility?.value, hour.visibility?.unit),
+                humidity: hour.humidityFraction.map { Int(($0 * 100).rounded()) },
+                dewPoint: hour.dewPoint?.value,
+                cloudCover: hour.cloudCoverFraction.map { $0 * 100 },
+                pressureMSL: hour.pressure?.value
             ))
         }
         let sorted = points.sorted { $0.time < $1.time }
         return sorted.isEmpty ? nil : Array(sorted.prefix(72))
     }
 
-    private static func daily(from forecast: QWeatherDailyForecast,
+    nonisolated static func daily(from forecast: QWeatherDailyForecast,
                               now: Date,
                               timeZone: TimeZone) -> [DailyForecast]? {
         let offset = timeZone.secondsFromGMT(for: now)
@@ -299,8 +340,10 @@ final class DomesticSourceCoordinator {
             let conditionCode = day.daytime?.condition?.code
                 ?? day.nighttime?.condition?.code
             let code = QWeatherMapper.wmoCode(fromQWeatherCode: conditionCode) ?? 3
-            let probabilityFraction = day.daytime?.precipitation?.probability
-                ?? day.nighttime?.precipitation?.probability
+            let probabilityFraction = [day.daytime, day.nighttime].compactMap { $0?.precipitation?.probability }.max()
+            let daytime = day.daytime?.precipitation?.amount?.value
+            let nighttime = day.nighttime?.precipitation?.amount?.value
+            let total = daytime.flatMap { a in nighttime.map { a + $0 } }
             let probability: Int? = probabilityFraction.map { value in
                 let percent = value <= 1.0 ? value * 100.0 : value
                 return Int(min(max(percent, 0), 100).rounded())
@@ -318,8 +361,13 @@ final class DomesticSourceCoordinator {
                     CaiyunMapper.parseISODate($0, fallbackOffset: offset)
                 },
                 uvIndexMax: day.uvIndexMax,
-                precipitationSum: day.daytime?.precipitation?.amount?.value,
-                windSpeedMax: day.daytime?.wind?.speed?.value,
+                precipitationSum: total,
+                windSpeedMax: [day.daytime, day.nighttime].compactMap { part in
+                    QWeatherUnits.speed(part?.wind?.speed?.value, part?.wind?.speed?.unit)
+                }.max(),
+                windGustsMax: [day.daytime, day.nighttime].compactMap { part in
+                    QWeatherUnits.speed(part?.windGustMax?.value, part?.windGustMax?.unit)
+                }.max(),
                 windDirectionDominant: day.daytime?.wind?.direction?.degree
             ))
         }

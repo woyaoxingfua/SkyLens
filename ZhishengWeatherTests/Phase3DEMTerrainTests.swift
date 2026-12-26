@@ -69,6 +69,22 @@ final class Phase3DEMTerrainTests: XCTestCase {
         super.tearDown()
     }
 
+    func testOrbitHasFixedPivotAndClearsRelief() {
+        for relief in [10.0, 600.0, 1400.0] {
+            var radii: [Float] = []
+            for angle in stride(from: 0.0, through: 360.0, by: 15.0) {
+                let cam = DEMTerrainMeshBuilder.camera(relief: relief, elevation: 100, bearing: 0,
+                                                       roll: 0, pitch: 0, yawOffsetDegrees: angle,
+                                                       pitchOffsetDegrees: 16)
+                XCTAssertEqual(cam.target.x, 0)
+                XCTAssertEqual(cam.target.z, 0)
+                XCTAssertGreaterThan(cam.eye.y, Float(min(0.76, relief / 1650)))
+                radii.append(cam.eye.x * cam.eye.x + cam.eye.z * cam.eye.z)
+            }
+            for value in radii { XCTAssertEqual(value, radii[0], accuracy: 0.00001) }
+        }
+    }
+
     func testGridKeyIsStableAndGroupsNearbyCoordinates() {
         let k1 = ElevationGridService.gridKey(latitude: 22.541, longitude: 114.051)
         let k2 = ElevationGridService.gridKey(latitude: 22.549, longitude: 114.059)

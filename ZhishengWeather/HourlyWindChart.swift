@@ -74,7 +74,6 @@ struct HourlyWindChart: View {
         VStack(alignment: .leading, spacing: 10) {
             header
             plot
-            directionRow
             HourlySeriesAxisRow(labels: axisLabels)
             footer
         }
@@ -106,79 +105,46 @@ struct HourlyWindChart: View {
     // MARK: - 绘图区
 
     private var plot: some View {
-        GeometryReader { geometry in
-            let width = geometry.size.width
-            let height = HourlySeriesChartLayout.plotHeight
-            ZStack {
-                plotBackground
-                ForEach(Array(points.enumerated()), id: \.element.id) { index, point in
-                    column(index: index, point: point, width: width, height: height)
+        let peak = Self.scalePeak(points)
+        let speedColor = Theme.accent
+        let gustColor = Theme.accentSecondary
+        let direction = points.contains { $0.windDirection != nil }
+        return Canvas { context, size in
+            let h = HourlySeriesChartLayout.plotHeight
+            let w = barWidth(width: size.width)
+            for (index, point) in points.enumerated() {
+                let x = HourlySeriesChartLayout.columnCenterX(index: index, count: points.count, width: size.width)
+                let both = point.windSpeed != nil && point.windGusts != nil
+                let offset = both ? (w + Self.multiBarSpacing) / 2 : 0
+                for (value, gust) in [(point.windSpeed, false), (point.windGusts, true)] {
+                    guard let value, value.isFinite else { continue }
+                    let height = value > 0 ? max(3, h * CGFloat(min(value / peak, 1))) : Self.calmBaselineHeight
+                    let rect = CGRect(x: x + (gust ? offset : -offset) - w / 2, y: h - height, width: w, height: height)
+                    let path = Path(roundedRect: rect, cornerRadius: min(w, height) / 2)
+                    if gust { context.stroke(path, with: .color(gustColor), lineWidth: 1) }
+                    else { context.fill(path, with: .color(speedColor)) }
+                }
+                if let degrees = point.windDirection, degrees.isFinite {
+                    var arrow = Path()
+                    arrow.move(to: CGPoint(x: 0, y: 4))
+                    arrow.addLine(to: CGPoint(x: 0, y: -4))
+                    arrow.move(to: CGPoint(x: -3, y: -1))
+                    arrow.addLine(to: CGPoint(x: 0, y: -4))
+                    arrow.addLine(to: CGPoint(x: 3, y: -1))
+                    let transform = CGAffineTransform(translationX: x, y: h + 15)
+                        .rotated(by: CGFloat((degrees + 180) * .pi / 180))
+                    context.stroke(arrow.applying(transform), with: .color(gustColor), lineWidth: 1.1)
                 }
             }
-            .frame(width: width, height: height)
         }
-        .frame(height: HourlySeriesChartLayout.plotHeight)
-    }
-
-    /// 绘图区底槽（给出"零线"的视觉基准）。
-    private var plotBackground: some View {
-        RoundedRectangle(cornerRadius: 6, style: .continuous)
-            .fill(Theme.divider.opacity(0.12))
-    }
-
-    // MARK: - 逐时风向行（P2 · AC-B17b / AC-C4）
-
-    /// 风向行高度。
-    private static let directionRowHeight: CGFloat = 20
-
-    /// 逐时风向箭头行。
-    ///
-    /// **为什么单独成行、不叠加在柱上**：24 列时每列仅约 13pt，且柱高不一，
-    /// 把箭头叠上去必然互相遮挡、也压住柱子。放在绘图区下方既不动已调好的柱几何，
-    /// 也保证可读。
-    ///
-    /// **为什么每列只画箭头、不写 8 方位中文**：每列可用宽度约 13pt，
-    /// 而「西南」两字在 9pt 字号下约需 18pt —— 逐列写中文必然与邻列压字。
-    /// 故 8 方位文字与角度数值放到页脚（指向**峰值风速那一小时**，如实标注时段），
-    /// 满足 AC-C4 的「8 方位 + 角度数值」，同时不牺牲可读性。
-    ///
-    /// 纪律：
-    /// - 箭头按「风的**去向**」旋转（气象风向是「风**来向**」，故 `+180°` 才是箭头指向）；
-    ///   页脚图例逐字写明这一约定，避免读图歧义。
-    /// - `windDirection == nil` 的小时 → **该格留空**（AC-C4b：绝不补 0°/北、绝不插值），
-    ///   且**不影响**该小时的风速柱。
-    /// - **绝不**用 `snapshot.windDirection`（实况单值）兜底（AC-C4c 红线）。
-    @ViewBuilder
-    private var directionRow: some View {
-        if points.contains(where: { $0.windDirection != nil }) {
-            GeometryReader { geometry in
-                let width = geometry.size.width
-                ZStack(alignment: .topLeading) {
-                    ForEach(Array(points.enumerated()), id: \.element.id) { index, point in
-                        if let degrees = point.windDirection {
-                            Image(systemName: "arrow.up")
-                                .font(.system(size: 9, weight: .semibold))
-                                .foregroundStyle(Theme.accentSecondary)
-                                .rotationEffect(.degrees(degrees + 180))
-                                .position(x: HourlySeriesChartLayout.columnCenterX(index: index,
-                                                                                  count: points.count,
-                                                                                  width: width),
-                                          y: Self.directionRowHeight / 2)
-                        }
-                    }
-                }
-                .frame(width: width, height: Self.directionRowHeight)
-            }
-            .frame(height: Self.directionRowHeight)
-            .accessibilityLabel("逐时风向")
+        .frame(height: HourlySeriesChartLayout.plotHeight + (direction ? 24 : 0))
+        .background(alignment: .top) {
+            RoundedRectangle(cornerRadius: 6).fill(Theme.divider.opacity(0.12))
+                .frame(height: HourlySeriesChartLayout.plotHeight)
         }
+        .accessibilityLabel(direction ? "逐时风速、阵风和风向" : "逐时风速和阵风")
     }
 
-    /// 峰值风速那一小时的风向文案（8 方位 + 角度值）；无可用风向 → nil（整行不渲染）。
-    ///
-    /// 取"峰值风速时"而非自行算"主导风向"：主导风向需要圆周平均或众数，
-    /// 用本文件的既有数据算出来会是一个**我们自己定义的量**，不如如实报出
-    /// "风速最大那一刻的风向" —— 它是原始值，可核验、不含我们引入的口径。
     private var peakWindDirectionText: String? {
         guard let peak = peakValue(\.windSpeed) else { return nil }
         guard let point = points.first(where: { $0.windSpeed == peak.metersPerSecond }),
@@ -187,42 +153,6 @@ struct HourlyWindChart: View {
     }
 
     /// 单列：左实心（平均风速）+ 右空心（阵风），底部对齐、整列居中于柱心。
-    private func column(index: Int, point: HourlyPoint, width: CGFloat, height: CGFloat) -> some View {        let barWidth = self.barWidth(width: width)
-        return HStack(alignment: .bottom, spacing: Self.multiBarSpacing) {
-            speedBar(value: point.windSpeed, barWidth: barWidth, height: height)
-            gustBar(value: point.windGusts, barWidth: barWidth, height: height)
-        }
-        .frame(height: height, alignment: .bottom)
-        .position(x: HourlySeriesChartLayout.columnCenterX(index: index,
-                                                          count: points.count,
-                                                          width: width),
-                  y: height / 2)
-    }
-
-    /// 平均风速柱（实心）。
-    @ViewBuilder
-    private func speedBar(value: Double?, barWidth: CGFloat, height: CGFloat) -> some View {
-        if let metersPerSecond = value {
-            Capsule()
-                .fill(Theme.accent)
-                .frame(width: barWidth,
-                       height: barHeight(metersPerSecond: metersPerSecond, plotHeight: height))
-        }
-    }
-
-    /// 阵风柱（空心描边）。
-    @ViewBuilder
-    private func gustBar(value: Double?, barWidth: CGFloat, height: CGFloat) -> some View {
-        if let metersPerSecond = value {
-            Capsule()
-                .stroke(Theme.accentSecondary, lineWidth: 1)
-                .frame(width: barWidth,
-                       height: barHeight(metersPerSecond: metersPerSecond, plotHeight: height))
-        }
-    }
-
-    // MARK: - 页脚（峰值读数 + 未覆盖项如实说明）
-
     @ViewBuilder
     private var footer: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -269,13 +199,6 @@ struct HourlyWindChart: View {
     /// 柱高：两序列**共用**的归一化基准（窗口内两序列最大值，下限 1 m/s）。
     /// - 0.0 m/s：2pt 基线刻度（有数据、无风）；
     /// - nil：**不进入本函数**（调用点不画柱）→ nil 与 0.0 在屏上可区分。
-    private func barHeight(metersPerSecond: Double, plotHeight: CGFloat) -> CGFloat {
-        guard metersPerSecond > 0 else { return Self.calmBaselineHeight }
-        let ratio = min(max(metersPerSecond / Self.scalePeak(points), 0), 1)
-        return max(plotHeight * CGFloat(ratio), 3)
-    }
-
-    /// 峰值读数（指定字段的最大值与所在时刻）；该字段全 nil → nil。
     private func peakValue(_ field: KeyPath<HourlyPoint, Double?>) -> (metersPerSecond: Double, time: Date)? {
         let values = points.compactMap { point -> (metersPerSecond: Double, time: Date)? in
             guard let metersPerSecond = point[keyPath: field] else { return nil }

@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>CADisableMinimumFrameDurationOnPhone</key>
+	<true/>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>zh_CN</string>
 	<key>CFBundleDisplayName</key>
@@ -39,6 +41,8 @@
 			</array>
 		</dict>
 	</array>
+	<key>NSMotionUsageDescription</key>
+	<string>纯净观景使用设备转动调整视角，可在观景菜单中关闭。</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>用于获取你所在位置的实时天气；拒绝授权时将使用默认城市（北京）。</string>
 	<!-- 系统级集成：声明本 App 支持的 NSUserActivity 类型（Handoff 跨设备接续 /

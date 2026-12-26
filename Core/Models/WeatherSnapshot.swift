@@ -176,6 +176,7 @@ struct WeatherSnapshot: Codable, Equatable, Sendable {
     /// nil = 服务端未返回 / 旧缓存无此键 → UI 显示 "--" 或隐藏，绝不合成 0m。
     /// 声明在末尾，合成逐成员初始化器保持既有调用点零改动。
     var elevation: Double? = nil
+    var qWeatherObservation: QWeatherObservation? = nil
 
     // MARK: - 派生属性（不参与 Codable 存储）
 

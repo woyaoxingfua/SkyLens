@@ -1,0 +1,24 @@
+include:
+  - project.yml
+targets:
+  SceneUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [SceneUITests]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.zhisheng.weather.sceneuitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: ZhishengWeather
+    dependencies:
+      - target: ZhishengWeather
+schemes:
+  SceneChecks:
+    build:
+      targets:
+        ZhishengWeather: all
+        SceneUITests: [test]
+    test:
+      config: Debug
+      targets:
+        - SceneUITests

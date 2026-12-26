@@ -18,7 +18,7 @@ struct CinematicLayeredScene: View, TerrainSceneRendering {
 
     var body: some View {
         var unified = state
-        unified.terrainBlendStart = 0
+        unified.terrainBlendStart = site.terrainType == .urbanPlain ? -1 : 0
         return AtmosphereRendererView(state: unified)
             .ignoresSafeArea()
     }

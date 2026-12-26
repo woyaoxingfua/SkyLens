@@ -173,6 +173,9 @@ struct QWeatherDailyResponse: Decodable, Sendable {
 
     /// 昼夜分块 DTO（`daytime` 与 `nighttime` 共用此类型 —— 官方称「同构」）。
     struct DayPart: Decodable, Sendable {
+        var forecastStartTime: LenientString?
+        var forecastEndTime: LenientString?
+        var pressure: QWeatherResponseQuantity?
         /// 天气现象。
         var condition: QWeatherResponseCondition?
         /// 该分块最高温（量纲值）。
@@ -258,6 +261,7 @@ struct QWeatherResponseWind: Decodable, Sendable {
     var direction: QWeatherResponseWindDirection?
     /// 风速（量纲值）。
     var speed: QWeatherResponseQuantity?
+    var gust: QWeatherCurrentMeasurement?
     /// 风力等级（整数档位；与 `speed` **不可互推**）。
     var scale: LenientDouble?
 }
@@ -267,6 +271,7 @@ struct QWeatherResponseWind: Decodable, Sendable {
 /// 🔴 `probability` 是 **[0, 1]**，不是百分数。
 struct QWeatherResponsePrecipitation: Decodable, Sendable {
     /// 降水量（量纲值）。
+    var intensity: QWeatherResponseQuantity?
     var amount: QWeatherResponseQuantity?
     /// 降水概率（**[0, 1]**）。
     var probability: LenientDouble?

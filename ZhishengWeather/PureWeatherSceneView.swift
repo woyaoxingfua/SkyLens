@@ -8,17 +8,16 @@
 
 import Combine
 import CoreMotion
+import QuartzCore
 import SwiftUI
 
 /// 节流 CoreMotion 视差模型（模拟器 / 无设备运动时优雅保持 0）。
 @MainActor
 final class ParallaxMotionModel: ObservableObject {
-    @Published private(set) var roll: Double = 0
-    @Published private(set) var pitch: Double = 0
+    @Published private(set) var offset = SIMD2<Double>.zero
 
     private let manager = CMMotionManager()
-    private var baseline: (roll: Double, pitch: Double)?
-    private var lastSampleTime: TimeInterval = 0
+    private var baseline: CMAttitude?
     private let minInterval: TimeInterval = 1.0 / 30.0
 
     func start() {
@@ -29,17 +28,16 @@ final class ParallaxMotionModel: ObservableObject {
         manager.deviceMotionUpdateInterval = minInterval
         manager.startDeviceMotionUpdates(to: .main) { [weak self] motion, _ in
             guard let self, self.manager.isDeviceMotionActive, let motion else { return }
-            let now = Date().timeIntervalSinceReferenceDate
-            guard now - self.lastSampleTime >= self.minInterval else { return }
-            self.lastSampleTime = now
-            let attitude = motion.attitude
-            if self.baseline == nil { self.baseline = (attitude.roll, attitude.pitch) }
-            guard let base = self.baseline else { return }
-            let delta = attitude.roll - base.roll
-            let x = max(-1, min(1, atan2(sin(delta), cos(delta)) * 2))
-            let y = max(-1, min(1, (attitude.pitch - base.pitch) * 2))
-            self.roll += (x - self.roll) * 0.14
-            self.pitch += (y - self.pitch) * 0.14
+            // Relative screen normal remains stable when the phone is held upright.
+            guard let attitude = motion.attitude.copy() as? CMAttitude else { return }
+            guard let base = self.baseline else { self.baseline = attitude; return }
+            attitude.multiply(byInverseOf: base)
+            let rotation = attitude.rotationMatrix
+            let x = max(-1, min(1, rotation.m13 * 3.2))
+            let y = max(-1, min(1, rotation.m23 * 3.2))
+            let deltaOffset = SIMD2(x, y) - self.offset
+            guard max(abs(deltaOffset.x), abs(deltaOffset.y)) > 0.008 else { return }
+            self.offset += deltaOffset * 0.29
         }
         #endif
     }
@@ -47,8 +45,34 @@ final class ParallaxMotionModel: ObservableObject {
     func stop() {
         manager.stopDeviceMotionUpdates()
         baseline = nil
-        roll = 0
-        pitch = 0
+        if offset != .zero { offset = .zero }
+    }
+}
+
+@MainActor
+private final class ScenePlaybackClock: NSObject, ObservableObject {
+    private var link: CADisplayLink?
+    private var began: CFTimeInterval = 0
+    private var advance: ((TimeInterval) -> Void)?
+
+    func start(_ advance: @escaping (TimeInterval) -> Void) {
+        stop()
+        self.advance = advance
+        began = CACurrentMediaTime()
+        let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
+        link.preferredFramesPerSecond = 30
+        link.add(to: .main, forMode: .common)
+        self.link = link
+    }
+
+    @objc private func tick(_ sender: CADisplayLink) {
+        advance?(max(0, sender.timestamp - began))
+    }
+
+    func stop() {
+        link?.invalidate()
+        link = nil
+        advance = nil
     }
 }
 
@@ -61,6 +85,10 @@ struct PureTimelineSample {
     var windDirection: Double?
     var apparentTemperature: Double?
     var humidity: Int?
+    var visibility: Double? = nil
+    var cloud: Double? = nil
+    var rain: Double? = nil
+    var snow: Double? = nil
 }
 
 /// 全屏纯净实景页面。
@@ -75,15 +103,17 @@ struct PureWeatherSceneView: View {
 
     @State private var hourOffset: Double = 0
     @State private var isPlaying: Bool = false
-    @State private var playTask: Task<Void, Never>? = nil
-    @State private var cameraYaw: Double = 0
-    @State private var cameraPitch: Double = 0
-    @State private var dragStartYaw: Double? = nil
-    @State private var dragStartPitch: Double? = nil
-    @Environment(\.scenePhase) private var scenePhase
+    @StateObject private var playback = ScenePlaybackClock()
+    @Environment(\.scenePhase) private var appPhase
+    @AppStorage("zs.weather.followDevice") private var followDevice = true
+    @AppStorage("zs.weather.stillScene") private var stillScene = false
+    @State private var origin: TerrainOrigin = .loading
+    @State private var immersive = false
+    @State private var hasCameraOffset = false
+    @State private var resetRevision = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(TerrainEngineModePreference.key) private var engine = TerrainEngineModePreference().mode()
     @AppStorage(TerrainMapStyle.key) private var mapStyle = TerrainMapStyle.satellite
-    @StateObject private var motion = ParallaxMotionModel()
 
     var body: some View {
         GeometryReader { proxy in
@@ -96,60 +126,39 @@ struct PureWeatherSceneView: View {
                                            longitude: snapshot.location.longitude,
                                            timeZone: timeZone,
                                            fallbackIsDay: Self.wallClockIsDay(date, timeZone: timeZone))
-            let visualState: AtmosphereVisualState = {
-                var state = AtmosphereStateBuilder.state(snapshot: snapshot,
-                                                         date: date,
-                                                         timeZone: timeZone,
-                                                         aqi: aqi,
-                                                         terrain: terrain,
-                                                         roll: motion.roll,
-                                                         pitch: motion.pitch)
-                state.cameraYawOffsetDegrees = cameraYaw
-                state.cameraPitchOffsetDegrees = cameraPitch
-                return state
-            }()
-            let sample = Self.sample(snapshot: snapshot,
-                                     at: date,
-                                     isDay: visualState.isDay)
+            let sample = Self.sample(snapshot: snapshot, at: date, isDay: sky.isDaylight)
+            let visualState = Self.sceneState(snapshot: snapshot, sample: sample, date: date,
+                                               timeZone: timeZone, aqi: aqi, terrain: terrain)
             ZStack {
-                PureWeatherStageView(site: TerrainSite(
+                InteractiveWeatherStage(site: TerrainSite(
                     latitude: snapshot.location.latitude,
                     longitude: snapshot.location.longitude,
                     relief: terrain?.localRelief ?? 0,
-                    elevation: snapshot.elevation ?? Double(terrain?.elevationMeters ?? 0)),
-                    state: visualState)
-                Color.clear
-                    .contentShape(Rectangle())
-                    .gesture(cameraDragGesture)
-                    .onTapGesture(count: 2) {
-                        resetCamera()
-                    }
-                readabilityOverlay(size: proxy.size)
-                foregroundContent(phaseName: sky.phase.displayName,
-                                  sample: sample,
-                                  date: date,
-                                  size: proxy.size)
-                    .allowsHitTesting(true)
-                bottomTimeline(phaseName: sky.phase.displayName,
-                               date: date,
-                               size: proxy.size)
+                    elevation: snapshot.elevation ?? Double(terrain?.elevationMeters ?? 0),
+                    terrainType: terrain?.type),
+                    state: visualState, enableMotion: engine != .a && followDevice && !reduceMotion && !stillScene,
+                    resetRevision: resetRevision, hasCameraOffset: $hasCameraOffset,
+                    origin: $origin, immersive: immersive, setImmersive: setImmersive, resetCamera: resetCamera)
+                    .ignoresSafeArea()
+                if !immersive {
+                    readabilityOverlay(size: proxy.size)
+                        .ignoresSafeArea()
+                    foregroundContent(phaseName: sky.phase.displayName,
+                                      sample: sample,
+                                      date: date,
+                                      size: proxy.size)
+                    bottomTimeline(phaseName: sky.phase.displayName,
+                                   date: date,
+                                   size: proxy.size)
+                }
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
-            .clipped()
         }
-        .ignoresSafeArea()
-        .onChange(of: scenePhase, initial: true) { _, phase in
-            if phase == .active { motion.start() } else { motion.stop() }
-        }
-        .onChange(of: engine.rawValue + mapStyle.rawValue) { _, _ in
-            motion.stop()
-            if scenePhase == .active { motion.start() }
-        }
-        .onDisappear {
-            motion.stop()
-            playTask?.cancel()
-            playTask = nil
-            isPlaying = false
+        .statusBarHidden(immersive)
+        .persistentSystemOverlays(immersive ? .hidden : .automatic)
+        .onDisappear { stopPlayback() }
+        .onChange(of: appPhase) { _, phase in
+            if phase != .active { stopPlayback() }
         }
     }
 
@@ -192,11 +201,24 @@ struct PureWeatherSceneView: View {
                 }
                 Spacer(minLength: 8)
                 Menu {
+                    Button("全屏观景 · 双指捏合恢复", systemImage: "arrow.up.left.and.arrow.down.right") {
+                        setImmersive(true)
+                    }
+                    Toggle("静态观景", isOn: $stillScene)
+                    if engine != .a {
+                        if reduceMotion {
+                            Text("系统已开启减弱动态效果，暂停视角跟随")
+                        } else if stillScene {
+                            Text("关闭静态观景可启用视角跟随")
+                        } else {
+                            Toggle("跟随手机转动", isOn: $followDevice)
+                        }
+                    }
                     TerrainEnginePicker()
                     if engine != .b {
                         TerrainStylePicker()
                     }
-                    if abs(cameraYaw) > 0.5 || abs(cameraPitch) > 0.5 {
+                    if hasCameraOffset {
                         Button("复位视角", systemImage: "arrow.counterclockwise") {
                             resetCamera()
                         }
@@ -205,7 +227,7 @@ struct PureWeatherSceneView: View {
                     Image(systemName: "slider.horizontal.3")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(.white.opacity(0.92))
-                        .frame(width: 36, height: 36)
+                        .frame(width: 44, height: 44)
                         .background(.ultraThinMaterial, in: Circle())
                 }
                 .accessibilityLabel("引擎与视角设置")
@@ -215,20 +237,22 @@ struct PureWeatherSceneView: View {
                     Image(systemName: "chevron.down")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(.white.opacity(0.9))
-                        .frame(width: 36, height: 36)
+                        .frame(width: 44, height: 44)
                         .background(.ultraThinMaterial, in: Circle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("退出纯净实景")
+                .accessibilityIdentifier("pure.exit")
             }
             .padding(.horizontal, 20)
-            .padding(.top, 58)
+            .padding(.top, 10)
 
             Spacer(minLength: 0)
 
             VStack(spacing: 6) {
                 Text(Self.temperatureText(sample.temperature))
-                    .font(.system(size: 104, weight: .thin))
+                    .accessibilityIdentifier("pure.temperature")
+                    .font(.system(size: size.height < 690 ? 78 : 104, weight: .thin))
                     .monospacedDigit()
                     .foregroundStyle(.white)
                     .lineLimit(1)
@@ -248,7 +272,10 @@ struct PureWeatherSceneView: View {
                     Text(WeatherTimeFormatter.string(from: date, format: "HH:mm", timeZone: timeZone))
                     Text("·")
                     Text(phaseName)
-                    if let tag = terrain?.tagText {
+                    if engine == .c {
+                        Text("·")
+                        Text(origin.rawValue)
+                    } else if let tag = terrain?.tagText {
                         Text("·")
                         Text(tag)
                     }
@@ -264,7 +291,7 @@ struct PureWeatherSceneView: View {
                     if let wind = sample.windSpeed, wind.isFinite {
                         Label(String(format: "%.1f m/s", wind), systemImage: "wind")
                     }
-                    if let aqi {
+                    if let aqi, hourOffset < 1.0 / 60.0 {
                         Label("AQI \(aqi)", systemImage: "aqi.medium")
                     }
                 }
@@ -273,6 +300,7 @@ struct PureWeatherSceneView: View {
                 .labelStyle(.titleAndIcon)
             }
             .padding(.horizontal, 24)
+            .allowsHitTesting(false)
             .offset(y: -size.height * 0.08)
 
             Spacer(minLength: 0)
@@ -300,6 +328,7 @@ struct PureWeatherSceneView: View {
                             .background(.ultraThinMaterial, in: Circle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityIdentifier("pure.play")
                     .accessibilityLabel(isPlaying ? "暂停 24 小时推演" : "推演全天")
 
                     VStack(alignment: .leading, spacing: 1) {
@@ -323,16 +352,16 @@ struct PureWeatherSceneView: View {
                         Capsule(style: .continuous)
                             .fill(.white.opacity(0.62))
                             .frame(width: 42, height: 4)
-                        Text("上滑或点击返回一楼数据流")
+                        Text("上滑返回")
                             .font(.system(size: 10))
                             .foregroundStyle(.white.opacity(0.58))
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.top, 4)
-                    .padding(.bottom, 10)
+                    .frame(minHeight: 44)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("pure.return")
                 .simultaneousGesture(
                     DragGesture(minimumDistance: 16)
                         .onEnded { value in
@@ -345,6 +374,7 @@ struct PureWeatherSceneView: View {
             }
             .padding(.horizontal, 18)
             .padding(.top, 12)
+            .padding(.bottom, 12)
             .background(
                 LinearGradient(colors: [Color.black.opacity(0.18), Color.black.opacity(0.42)],
                                startPoint: .top, endPoint: .bottom)
@@ -376,13 +406,26 @@ struct PureWeatherSceneView: View {
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
                         let fraction = min(max(value.location.x / width, 0), 1)
-                        hourOffset = Double(fraction) * 24.0
+                        if value.location.x <= 7 { hourOffset = 0 }
+                        else if value.location.x >= width - 7 { hourOffset = 24 }
+                        else { hourOffset = Double(fraction) * 24.0 }
                         if isPlaying { stopPlayback() }
                     }
             )
         }
         .frame(height: 22)
+        .accessibilityElement(children: .ignore)
+        .accessibilityIdentifier("pure.timeline")
         .accessibilityLabel("24 小时时间轴")
+        .accessibilityValue(hourOffset < 0.01 ? "现在" : String(format: "%.1f 小时后", hourOffset))
+        .accessibilityAdjustableAction { direction in
+            stopPlayback()
+            switch direction {
+            case .increment: hourOffset = min(24, hourOffset + 1)
+            case .decrement: hourOffset = max(0, hourOffset - 1)
+            @unknown default: break
+            }
+        }
     }
 
     // MARK: - 引擎切换栏 & 自由视角手势
@@ -410,7 +453,7 @@ struct PureWeatherSceneView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("切换实景与白模风格")
             }
-            if abs(cameraYaw) > 0.5 || abs(cameraPitch) > 0.5 {
+            if hasCameraOffset {
                 Button {
                     resetCamera()
                 } label: {
@@ -439,9 +482,7 @@ struct PureWeatherSceneView: View {
         return Button {
             guard engine != mode else { return }
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            withAnimation(.easeInOut(duration: 0.24)) {
-                engine = mode
-            }
+            engine = mode
         } label: {
             Text(title)
                 .font(.system(size: 11, weight: selected ? .semibold : .medium))
@@ -452,30 +493,20 @@ struct PureWeatherSceneView: View {
                             in: Capsule(style: .continuous))
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("engine." + mode.rawValue)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private var cameraDragGesture: some Gesture {
-        DragGesture(minimumDistance: 6)
-            .onChanged { value in
-                let startYaw = dragStartYaw ?? cameraYaw
-                let startPitch = dragStartPitch ?? cameraPitch
-                if dragStartYaw == nil { dragStartYaw = startYaw }
-                if dragStartPitch == nil { dragStartPitch = startPitch }
-                cameraYaw = startYaw + Double(value.translation.width) * 0.38
-                cameraPitch = min(16, max(-18, startPitch + Double(value.translation.height) * 0.12))
-            }
-            .onEnded { _ in
-                dragStartYaw = nil
-                dragStartPitch = nil
-            }
+    private func setImmersive(_ enabled: Bool) {
+        guard immersive != enabled else { return }
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
+            immersive = enabled
+        }
     }
 
     private func resetCamera() {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        withAnimation(.spring(response: 0.36, dampingFraction: 0.84)) {
-            cameraYaw = 0
-            cameraPitch = 0
-        }
+        resetRevision += 1
     }
 
     // MARK: - 播放 / 退出
@@ -488,25 +519,15 @@ struct PureWeatherSceneView: View {
         isPlaying = true
         let startOffset = hourOffset >= 23.5 ? 0 : hourOffset
         hourOffset = startOffset
-        playTask?.cancel()
-        playTask = Task { @MainActor in
-            let duration = Self.playbackDuration(from: startOffset)
-            var elapsed: Double = 0
-            while !Task.isCancelled && elapsed < duration {
-                try? await Task.sleep(nanoseconds: 250_000_000)
-                guard !Task.isCancelled else { return }
-                elapsed = min(duration, elapsed + 0.25)
-                hourOffset = Self.playbackOffset(startOffset: startOffset, elapsed: elapsed)
-            }
-            guard !Task.isCancelled else { return }
-            isPlaying = false
-            playTask = nil
+        let duration = Self.playbackDuration(from: startOffset)
+        playback.start { elapsed in
+            hourOffset = Self.playbackOffset(startOffset: startOffset, elapsed: elapsed)
+            if elapsed >= duration { stopPlayback() }
         }
     }
 
     private func stopPlayback() {
-        playTask?.cancel()
-        playTask = nil
+        playback.stop()
         isPlaying = false
     }
 
@@ -554,70 +575,164 @@ struct PureWeatherSceneView: View {
                                    at date: Date,
                                    isDay: Bool) -> PureTimelineSample {
         let isCurrent = abs(date.timeIntervalSince(snapshot.fetchedAt)) < 60
-        let hours = snapshot.hourly
-        if hours.isEmpty {
-            return PureTimelineSample(temperature: isCurrent ? snapshot.temperature : nil,
-                                      weatherCode: isCurrent ? snapshot.weatherCode : nil,
-                                      isDay: isDay,
-                                      windSpeed: isCurrent ? snapshot.windSpeed : nil,
-                                      windDirection: isCurrent ? snapshot.windDirection : nil,
-                                      apparentTemperature: isCurrent ? snapshot.apparentTemperature : nil,
-                                      humidity: isCurrent ? snapshot.humidity : nil)
+        if isCurrent {
+            return PureTimelineSample(temperature: snapshot.temperature, weatherCode: snapshot.weatherCode,
+                                      isDay: isDay, windSpeed: snapshot.windSpeed,
+                                      windDirection: snapshot.windDirection,
+                                      apparentTemperature: snapshot.apparentTemperature,
+                                      humidity: snapshot.humidity, visibility: snapshot.visibility)
         }
-        let sorted = hours.sorted { $0.time < $1.time }
-        guard let first = sorted.first, let last = sorted.last,
-              date >= first.time, date <= last.time else {
-            return PureTimelineSample(temperature: nil,
-                                      weatherCode: nil,
-                                      isDay: isDay,
-                                      windSpeed: nil,
-                                      windDirection: nil,
-                                      apparentTemperature: nil,
-                                      humidity: nil)
+        let missing = PureTimelineSample(temperature: nil, weatherCode: nil, isDay: isDay,
+                                         windSpeed: nil, windDirection: nil,
+                                         apparentTemperature: nil, humidity: nil)
+        // Locate both endpoints in a single pass, without sorting on every frame.
+        var before: HourlyPoint?
+        var after: HourlyPoint?
+        for point in snapshot.hourly {
+            if point.time <= date && point.time > (before?.time ?? .distantPast) { before = point }
+            if point.time >= date && point.time < (after?.time ?? .distantFuture) { after = point }
         }
-        let nearest = sorted.min {
-            abs($0.time.timeIntervalSince(date)) < abs($1.time.timeIntervalSince(date))
-        } ?? first
-        let temperature = interpolatedTemperature(hours: sorted, at: date)
-        let currentFallback: PureTimelineSample? = isCurrent
-            ? PureTimelineSample(temperature: snapshot.temperature,
-                                 weatherCode: snapshot.weatherCode,
-                                 isDay: isDay,
-                                 windSpeed: snapshot.windSpeed,
-                                 windDirection: snapshot.windDirection,
-                                 apparentTemperature: snapshot.apparentTemperature,
-                                 humidity: snapshot.humidity)
-            : nil
-        return PureTimelineSample(temperature: temperature,
-                                  weatherCode: nearest.weatherCode,
-                                  isDay: isDay,
-                                  windSpeed: nearest.windSpeed ?? currentFallback?.windSpeed,
-                                  windDirection: nearest.windDirection ?? currentFallback?.windDirection,
-                                  apparentTemperature: nearest.apparentTemperature
-                                    ?? currentFallback?.apparentTemperature,
-                                  humidity: currentFallback?.humidity)
+        guard let upper = after else { return missing }
+        if before == nil, date > snapshot.fetchedAt,
+           upper.time.timeIntervalSince(snapshot.fetchedAt) <= 3600, let temp = snapshot.temperature {
+            before = HourlyPoint(time: snapshot.fetchedAt, temperature: temp, weatherCode: snapshot.weatherCode,
+                                 windSpeed: snapshot.windSpeed, windDirection: snapshot.windDirection,
+                                 visibility: snapshot.visibility, cloudCover: snapshot.cloudCover)
+        }
+        guard let lower = before else { return missing }
+        let span = upper.time.timeIntervalSince(lower.time)
+        guard span <= 3600 else { return missing }
+        let t = span > 0 ? date.timeIntervalSince(lower.time) / span : 0
+        let nearest = t < 0.5 ? lower : upper
+        func mix(_ a: Double, _ b: Double) -> Double { a + (b - a) * t }
+        func optional(_ a: Double?, _ b: Double?) -> Double? {
+            guard let a, let b else { return t < 0.5 ? a : b }
+            return mix(a, b)
+        }
+        func cloud(_ point: HourlyPoint) -> Double {
+            point.cloudCover.map { $0 / 100 } ?? AtmosphereStateBuilder.defaultCloudCover(for: point.weatherCode)
+        }
+        var direction = nearest.windDirection
+        if let a = lower.windDirection, let b = upper.windDirection {
+            let delta = (b - a + 540).truncatingRemainder(dividingBy: 360) - 180
+            direction = (a + delta * t + 360).truncatingRemainder(dividingBy: 360)
+        }
+        return PureTimelineSample(temperature: mix(lower.temperature, upper.temperature),
+                                  weatherCode: nearest.weatherCode, isDay: isDay,
+                                  windSpeed: optional(lower.windSpeed, upper.windSpeed), windDirection: direction,
+                                  apparentTemperature: nearest.apparentTemperature, humidity: nearest.humidity,
+                                  visibility: optional(lower.visibility, upper.visibility),
+                                  cloud: mix(cloud(lower), cloud(upper)),
+                                  rain: mix(AtmosphereStateBuilder.defaultRain(for: lower.weatherCode),
+                                            AtmosphereStateBuilder.defaultRain(for: upper.weatherCode)),
+                                  snow: mix(AtmosphereStateBuilder.defaultSnow(for: lower.weatherCode),
+                                            AtmosphereStateBuilder.defaultSnow(for: upper.weatherCode)))
     }
 
-    private nonisolated static func interpolatedTemperature(hours: [HourlyPoint], at date: Date) -> Double? {
-        guard let first = hours.first else { return nil }
-        if date <= first.time { return first.temperature }
-        guard let last = hours.last else { return first.temperature }
-        if date >= last.time { return last.temperature }
-        for index in 0..<(hours.count - 1) {
-            let lower = hours[index]
-            let upper = hours[index + 1]
-            if date >= lower.time && date <= upper.time {
-                let span = upper.time.timeIntervalSince(lower.time)
-                guard span > 0 else { return lower.temperature }
-                let t = date.timeIntervalSince(lower.time) / span
-                return lower.temperature + (upper.temperature - lower.temperature) * t
-            }
+    nonisolated static func sceneState(snapshot: WeatherSnapshot, sample: PureTimelineSample,
+                                        date: Date, timeZone: TimeZone, aqi: Int?,
+                                        terrain: TerrainProfile?) -> AtmosphereVisualState {
+        let current = abs(date.timeIntervalSince(snapshot.fetchedAt)) < 60
+        var input = snapshot
+        if !current {
+            // 缺预报时只保留天文背景，界面显示暂无数据，不能沿用当前雷暴。
+            input.weatherCode = sample.weatherCode ?? 0
+            input.windSpeed = sample.windSpeed
+            input.windDirection = sample.windDirection
+            input.visibility = sample.visibility
+            input.cloudCover = nil
         }
-        return last.temperature
+        return AtmosphereStateBuilder.state(snapshot: input, date: date, timeZone: timeZone,
+                                            aqi: current ? aqi : nil, terrain: terrain,
+                                            cloudCoverOverride: sample.cloud, rainOverride: sample.rain,
+                                            snowOverride: sample.snow)
     }
 
     private nonisolated static func temperatureText(_ value: Double?) -> String {
         guard let value, value.isFinite else { return "--°" }
         return "\(Int(value.rounded()))°"
+    }
+}
+
+/// 将运动和拖动产生的高频视图刷新限制在舞台内，避免重算天文、逐小时采样与全部控件。
+@MainActor
+private struct InteractiveWeatherStage: View {
+    let site: TerrainSite
+    let state: AtmosphereVisualState
+    let enableMotion: Bool
+    let resetRevision: Int
+    @Binding var hasCameraOffset: Bool
+    @Binding var origin: TerrainOrigin
+    let immersive: Bool
+    let setImmersive: (Bool) -> Void
+    let resetCamera: () -> Void
+
+    @StateObject private var motion = ParallaxMotionModel()
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var yaw: Double = 0
+    @State private var pitch: Double = 0
+    @GestureState private var drag: CGSize = .zero
+    @GestureState private var pinching = false
+
+    private var cameraState: AtmosphereVisualState {
+        var result = state
+        result.roll = motion.offset.x
+        result.pitch = motion.offset.y
+        result.cameraYawOffsetDegrees = yaw + Double(drag.width) * 0.38
+        result.cameraPitchOffsetDegrees = clampedPitch(drag.height)
+        return result
+    }
+
+    private func clampedPitch(_ translation: CGFloat) -> Double {
+        min(16, max(-18, pitch + Double(translation) * 0.12))
+    }
+
+    var body: some View {
+        ZStack {
+            PureWeatherStageView(site: site, state: cameraState, origin: $origin)
+            Color.clear
+                .contentShape(Rectangle())
+                .gesture(cameraDrag)
+                .simultaneousGesture(
+                    MagnifyGesture()
+                        .updating($pinching) { _, active, _ in active = true }
+                        .onEnded { value in
+                            if value.magnification > 1.16 { setImmersive(true) }
+                            if value.magnification < 0.86 { setImmersive(false) }
+                        }
+                )
+                .onTapGesture(count: 2) { resetCamera() }
+                .onTapGesture { if immersive { setImmersive(false) } }
+                .accessibilityElement(children: .ignore)
+                .accessibilityIdentifier("pure.stage")
+                .accessibilityLabel(immersive ? "显示天气控件" : "全屏观景")
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { setImmersive(!immersive) }
+                .accessibilityAction(.escape) { setImmersive(false) }
+        }
+        .onChange(of: scenePhase == .active && enableMotion, initial: true) { _, active in
+            if active { motion.start() } else { motion.stop() }
+        }
+        .onChange(of: resetRevision) { _, _ in
+            motion.stop()
+            if enableMotion && scenePhase == .active { motion.start() }
+            yaw = 0
+            pitch = 0
+            hasCameraOffset = false
+        }
+        .onDisappear { motion.stop() }
+    }
+
+    private var cameraDrag: some Gesture {
+        DragGesture(minimumDistance: 6)
+            .updating($drag) { value, translation, _ in
+                translation = pinching ? .zero : value.translation
+            }
+            .onEnded { value in
+                guard !pinching else { return }
+                yaw += Double(value.translation.width) * 0.38
+                pitch = clampedPitch(value.translation.height)
+                hasCameraOffset = abs(yaw) > 0.5 || abs(pitch) > 0.5
+            }
     }
 }

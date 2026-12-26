@@ -109,7 +109,7 @@ struct QWeatherCard: View {
 
     /// 🔴 当前**主源**（用户手动切换优先于地区裁定）。
     private var primarySource: SourceID {
-        manualPrimarySource ?? RegionalSourcePolicy.defaultPrimarySource(for: region)
+        openMeteoDaily == nil ? .qWeather : (manualPrimarySource ?? .openMeteoForecast)
     }
 
     /// 次源（= 两个源里不是主源的那个）。
@@ -132,9 +132,30 @@ struct QWeatherCard: View {
                 //   ⚠️ 逐时**只有和风有**（Open-Meteo 逐时在主屏「未来数小时」区块），
                 //   故本区块始终属于和风，不随主源切换而隐藏。
                 QWeatherHourlyCard(model: model, timeZone: timeZone)
+                if let latitude, let longitude {
+                    NavigationLink {
+                        LocalProductsView(lat: latitude, lon: longitude, zone: timeZone, china: region == .china)
+                            .id([latitude, longitude])
+                    } label: {
+                        Label("和风专项查询 · 预警、空气与生活", systemImage: "list.bullet.rectangle")
+                            .font(.subheadline.weight(.medium))
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    }
+                    .accessibilityIdentifier("forecast.products")
+                }
+                if let latitude, let longitude, !model.days.isEmpty || !model.hours.isEmpty {
+                    NavigationLink {
+                        ForecastExplorer(model: model, timeZone: timeZone, latitude: latitude, longitude: longitude)
+                    } label: {
+                        Label("查看逐时、昼夜与天文详情", systemImage: "calendar.day.timeline.left")
+                            .font(.subheadline.weight(.medium))
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    }
+                    .accessibilityIdentifier("forecast.explore")
+                }
                 // 🔴 次源摘要（区域化双源的「另一个源」）——**无条件求值，
                 //   内部按数据是否存在决定渲不渲染**。
-                secondarySourceSection
+                if openMeteoDaily != nil { secondarySourceSection }
                 footer
             }
         }
@@ -149,7 +170,7 @@ struct QWeatherCard: View {
             Image(systemName: "cloud")
                 .font(.system(size: Theme.FontSize.sectionTitle, weight: .semibold))
                 .foregroundStyle(Theme.accent)
-            Text("天气预报")
+            Text(openMeteoDaily == nil ? "和风天气预报" : "预报对照")
                 .font(.system(size: Theme.FontSize.sectionTitle, weight: .semibold))
                 .foregroundStyle(Theme.primaryText)
             Spacer(minLength: 0)
@@ -325,7 +346,13 @@ struct QWeatherCard: View {
 
             // 白天/夜间分块里的降水概率（**[0,1] → 百分比**）。
             if let probability = day.daytime?.precipitation?.probability {
-                Text("降水概率 " + Self.fractionText(probability))
+                Text("白天降水 " + Self.fractionText(probability))
+                    .font(.system(size: Theme.FontSize.caption))
+                    .foregroundStyle(Theme.secondaryText)
+            }
+            if let night = day.nighttime {
+                let rain = night.precipitation?.probability.map { "降水 " + Self.fractionText($0) }
+                Text(["夜间", night.condition?.text, rain].compactMap { $0 }.joined(separator: " · "))
                     .font(.system(size: Theme.FontSize.caption))
                     .foregroundStyle(Theme.secondaryText)
             }
@@ -372,7 +399,7 @@ struct QWeatherCard: View {
                 .font(.system(size: Theme.FontSize.footnote, weight: .semibold))
                 .foregroundStyle(Theme.secondaryText)
 
-            Text(Self.rationaleText(region))
+            Text("仅切换本卡展示，主天气源请在设置中选择。")
                 .font(.system(size: Theme.FontSize.footnote))
                 .foregroundStyle(Theme.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
@@ -387,7 +414,7 @@ struct QWeatherCard: View {
                     manualPrimarySource = secondarySource
                 }
             } label: {
-                Text("点此将「" + Self.sourceName(secondarySource) + "」切换为主数据源")
+                Text("本卡查看「" + Self.sourceName(secondarySource) + "」")
                     .font(.system(size: Theme.FontSize.footnote))
                     .foregroundStyle(Theme.accent)
             }
@@ -485,7 +512,7 @@ struct QWeatherCard: View {
                 }
             }
 
-            Text("和风天气 · 需自行配置凭据")
+            Text("和风天气")
                 .font(.system(size: Theme.FontSize.caption))
                 .foregroundStyle(Theme.secondaryText)
 
@@ -493,9 +520,11 @@ struct QWeatherCard: View {
             //   **同样需要署名**（CC BY 4.0「appropriate credit」义务）。
             //   ⚠️ 这是**新增**的合规义务，不是可选项 —— 本轮让 Open-Meteo
             //   数据上了这张卡，就得把它一起署上。
-            Text("Open-Meteo · " + Self.openMeteoCredit)
-                .font(.system(size: Theme.FontSize.caption))
-                .foregroundStyle(Theme.secondaryText)
+            if openMeteoDaily != nil {
+                Text("Open-Meteo · " + Self.openMeteoCredit)
+                    .font(.system(size: Theme.FontSize.caption))
+                    .foregroundStyle(Theme.secondaryText)
+            }
         }
     }
 

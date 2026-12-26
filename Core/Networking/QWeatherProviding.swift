@@ -252,6 +252,12 @@ actor QWeatherService: QWeatherProviding {
     ///
     /// - Returns: 控制台分配的专属 API Host。
     /// - Throws: `WeatherError.dataMissing`（未配置凭据）。
+    func fetchExtra(_ product: LocalProduct, latitude: Double, longitude: Double) async throws -> Data {
+        let url = try product.url(host: apiHost(), lat: latitude, lon: longitude)
+        let token = try await resolveToken()
+        return try await performRequest(url: url, token: token)
+    }
+
     private func apiHost() throws -> String {
         guard let credentials else {
             throw WeatherError.dataMissing("未配置和风天气凭据"

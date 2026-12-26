@@ -27,6 +27,9 @@ struct DomesticRealtime: Codable, Equatable, Sendable {
     var uvIndex: Double? = nil
     /// 云量（%）。
     var cloudCover: Double? = nil
+    var dewPoint: Double? = nil
+    var windGusts: Double? = nil
+    var qWeatherObservation: QWeatherObservation? = nil
 }
 
 /// 一个国内高精度源本次成功返回的全部能力分片。
@@ -44,14 +47,16 @@ struct DomesticWeatherData: Equatable, Sendable {
 /// 国内首选高精度源偏好（设置页持久化为 rawValue）。
 enum DomesticSourcePreference: String, Codable, CaseIterable, Sendable {
     case automatic
+    case openMeteo
     case caiyun
     case qWeather = "qweather"
 
     var displayName: String {
         switch self {
-        case .automatic: return "自动（彩云 > 和风 > Open-Meteo）"
-        case .caiyun: return "优先彩云天气"
-        case .qWeather: return "优先和风天气"
+        case .automatic: return "自动"
+        case .openMeteo: return "Open-Meteo"
+        case .caiyun: return "彩云天气"
+        case .qWeather: return "和风天气"
         }
     }
 }

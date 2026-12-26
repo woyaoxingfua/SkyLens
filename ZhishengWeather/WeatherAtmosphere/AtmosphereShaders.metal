@@ -14,7 +14,7 @@ using namespace metal;
 
 struct AtmosphereUniforms {
     float4 viewportTime; // width, height, time, frame
-    float4 sun;          // altDeg, azDeg, 0, elevationNorm
+    float4 sun;          // altDeg, azDeg, terrainBlendStart (-1 = inland plain), elevationNorm
     float4 moon;         // altDeg, azDeg, phaseRad, illumination
     float4 weather;      // cloudCover, rain, snow, thunderstorm
     float4 wind;         // speed, dirRad, visibilityMeters, aqi
@@ -215,7 +215,7 @@ float3 skyGradient(float2 uv, constant AtmosphereUniforms &u) {
     float3 glowColor = mix(float3(1.0, 0.82, 0.58),
                            float3(1.0, 0.32, 0.09), golden);
     float glow = exp(-dist * 7.5) * 0.42 + exp(-dist * 20.0) * 0.48;
-    float dragon = exp(-max(sinAlt, 0.0) * 13.0) * 0.30;
+    float dragon = exp(-max(sinAlt, 0.0) * 13.0) * 0.30 * smoothstep(-0.19, 0.0, sinAlt);
     color += glowColor * glow * (day * 0.35 + golden * 1.0 + dragon);
 
     // 能见度 / AQI 浑浊雾（贴近地平线）
@@ -227,7 +227,7 @@ float3 skyGradient(float2 uv, constant AtmosphereUniforms &u) {
                            float3(0.64, 0.53, 0.40), pollution);
     float hazeAmount = clamp(lowVis * 0.58 * hazeBand
                              + pollution * 0.10 * hazeBand, 0.0, 0.72);
-    color = mix(color, hazeColor, hazeAmount);
+    color = mix(color, hazeColor * mix(0.11, 1.0, max(day, golden)), hazeAmount);
 
     // 阴天压低饱和度，避免塑料蓝天
     float overcast = clamp(u.weather.x, 0.0, 1.0);
@@ -284,50 +284,41 @@ float3 addMoon(float3 color, float2 uv, constant AtmosphereUniforms &u, float ti
     float2 moonPos = celestialPosition(u.moon.x, u.moon.y);
     float2 mp = (uv - moonPos) * axis;
     float dist = length(mp);
-    // 克制自然的真实视角尺寸，与太阳保持协调比例，避免压迫感。
-    float radius = 0.021;
-    float aa = 2.0 / max(u.viewportTime.y, 1.0);
-    float sinSun = sin(toRadians(u.sun.x));
-    float nightVisibility = 1.0 - smoothstep(-0.08, 0.14, sinSun);
-    float moonAltVisibility = smoothstep(-2.0, 2.0, u.moon.x)
-        * (1.0 - smoothstep(-2.0, 0.8, u.sun.x));
-    if (moonAltVisibility <= 0.001) { return color; }
+    float illumination = saturate(u.moon.w);
+    float visibility = smoothstep(-1.0, 2.0, u.moon.x)
+        * (1.0 - smoothstep(-5.0, 2.0, u.sun.x))
+        * (1.0 - smoothstep(0.67, 1.0, u.weather.x));
+    if (visibility < 0.001 || dist > 0.26) { return color; }
 
-    float illumination = clamp(u.moon.w, 0.0, 1.0);
-    float vis = moonAltVisibility * mix(0.15, 1.0, nightVisibility);
-    // 柔美清透的银蓝月晕
-    float halo = (exp(-max(dist - radius, 0.0) * 14.0) * 0.16
-                  + exp(-max(dist - radius, 0.0) * 42.0) * 0.18
-                  + exp(-max(dist - radius, 0.0) * 4.5) * 0.045)
-        * (0.30 + 0.70 * illumination) * vis;
-    color += float3(0.62, 0.75, 0.96) * halo;
+    // Use a continuous glow across the terminator so the unlit side blends into the sky.
+    float radius = 0.0095;
+    float aa = 0.75 / max(u.viewportTime.y, 1.0);
+    float edge = max(dist - radius, 0.0);
+    float3 tint = mix(float3(1.0, 0.69, 0.43), float3(0.95, 0.97, 1.0),
+                      smoothstep(0.0, 16.0, u.moon.x));
+    float halo = (0.14 * exp(-edge * 105.0) + 0.055 * exp(-edge * 21.0))
+        * illumination * visibility * (1.0 - smoothstep(0.18, 0.26, dist));
+    float3 sky = color + tint * halo * 0.72;
+    if (dist >= radius + aa) { return sky; }
 
-    if (dist > radius + aa * 2.5) { return color; }
     float2 q = mp / radius;
-    float r2 = dot(q, q);
-    if (r2 > 1.0) { return color; }
-
-    float z = sqrt(max(1.0 - r2, 0.0));
-    float3 normal = float3(q.x, -q.y, z);
-
-    // 月相角 θ：0=朔（背面受光），π=望（正面全亮）；x 分量自然区分盈/亏。
+    float z = sqrt(max(1.0 - dot(q, q), 0.0));
+    float3 n = float3(q.x, -q.y, z);
     float theta = u.moon.z;
-    float3 lightDir = normalize(float3(sin(theta), 0.12, -cos(theta)));
-    float ndl = dot(normal, lightDir);
-    float lit = smoothstep(-0.08, 0.14, ndl);
-
-    // 细腻柔和的月海肌理（克制对比，不显脏斑）
-    float mariaField = fbm3(normal * 3.0 + float3(4.2, 1.3, 7.7));
-    float maria = smoothstep(0.48, 0.72, mariaField);
-    float3 albedo = mix(float3(0.98, 0.96, 0.91),
-                        float3(0.76, 0.79, 0.84), maria * 0.65);
-
-    float disc = (1.0 - smoothstep(0.86, 1.0, r2)) * vis;
-    float limb = pow(max(z, 0.0), 0.24);
-    float3 sunlitMoon = albedo * float3(1.0, 0.98, 0.92) * (lit * limb * 1.15);
-    // 暗面使用柔和通透地球照叠光，绝不挖出不透明黑洞遮挡夜空。
-    float3 earthshine = float3(0.18, 0.27, 0.48) * (0.14 * (1.0 - illumination * 0.65));
-    return color + (sunlitMoon + earthshine) * disc;
+    float3 light = float3(sin(theta) * 0.978, sin(theta) * 0.209, -cos(theta));
+    float incidence = dot(n, light);
+    float penumbra = aa / radius;
+    float lit = smoothstep(-penumbra, penumbra, incidence);
+    float disc = 1.0 - smoothstep(radius - aa, radius + aa, dist);
+    // A fixed, mottled near-side albedo, projected over the lunar sphere.
+    float grain = fbm3(n * 6.3 + 8.1);
+    float basins = fbm3(n * 2.3 + float3(4.2, 1.3, 7.7));
+    float maria = smoothstep(0.40, 0.62, basins + n.y * 0.08 + (grain - 0.5) * 0.17);
+    float reflectance = 1.07 - 0.36 * maria + 0.14 * (grain - 0.5);
+    float scatter = saturate(2.0 * max(incidence, 0.0) / max(0.05, incidence + z));
+    float3 bright = tint * reflectance * (0.64 + 0.48 * scatter);
+    float3 dim = sky + float3(0.009, 0.015, 0.026) * (1.0 - illumination) * reflectance;
+    return mix(sky, mix(dim, bright, lit), disc * visibility);
 }
 
 float3 addSun(float3 color, float2 uv, constant AtmosphereUniforms &u) {
@@ -337,7 +328,7 @@ float3 addSun(float3 color, float2 uv, constant AtmosphereUniforms &u) {
     float2 sp = celestialPosition(altitude, u.sun.y);
     float2 delta = (uv - sp) * float2(aspect, 1.0);
     float dist = length(delta);
-    float radius = 0.022;
+    float radius = 0.014;
     float aa = 3.0 / max(u.viewportTime.y, 1.0);
     float sinAlt = sin(toRadians(altitude));
     float visible = smoothstep(-1.6, 1.2, altitude);
@@ -375,6 +366,7 @@ float3 addSun(float3 color, float2 uv, constant AtmosphereUniforms &u) {
 struct CloudSample {
     float density;
     float detail;
+    float2 warped;
 };
 
 CloudSample sampleCloud(float2 plane, float time, constant AtmosphereUniforms &u) {
@@ -387,7 +379,8 @@ CloudSample sampleCloud(float2 plane, float time, constant AtmosphereUniforms &u
     // 低频域扭曲打散噪声格点，再用大形 FBM + 细部 FBM 侵蚀云缘。
     float2 warp = float2(noise2(q * 0.55 + float2(4.3, 7.1)),
                          noise2(q * 0.55 + float2(11.7, 2.9))) - 0.5;
-    float large = fbm2_5(q + warp * 0.48 + float2(2.7, 1.9));
+    float2 warped = q + warp * 0.48 + float2(2.7, 1.9);
+    float large = fbm2_4(warped);
     float detail = fbm2_3(q * 1.85 + warp * 0.35 + float2(7.1, 4.4));
     float shape = large + (detail - 0.5) * mix(0.21, 0.15, cover);
     float threshold = mix(0.700, 0.285, pow(cover, 0.82));
@@ -397,7 +390,7 @@ CloudSample sampleCloud(float2 plane, float time, constant AtmosphereUniforms &u
     density *= mix(0.90, 1.0, erosion);
 
     // 较高空的薄云幔：给下层主体云提供后方纵深，不抢主体轮廓。
-    float veil = fbm2_3(q * 0.56 + float2(9.0, 3.0) + warp * 0.30);
+    float veil = noise2(q * 0.56 + float2(9.0, 3.0) + warp * 0.30);
     float veilMask = smoothstep(0.55, 0.82, veil)
         * smoothstep(0.08, 0.55, cover) * (1.0 - cover * 0.55);
     density = max(density, veilMask * 0.16);
@@ -405,6 +398,7 @@ CloudSample sampleCloud(float2 plane, float time, constant AtmosphereUniforms &u
     CloudSample out;
     out.density = clamp(density, 0.0, 1.0);
     out.detail = detail;
+    out.warped = warped;
     return out;
 }
 
@@ -440,7 +434,10 @@ float3 addClouds(float3 color, float2 uv, constant AtmosphereUniforms &u, float 
     float2 projected = float2(sunDelta.x + (uv.x - 0.5) * aspect * dy, dy);
     float2 screenLight = projected * rsqrt(max(dot(projected, projected), 1e-8));
     float planeOffset = mix(0.15, 0.25, cover) * depth;
-    float towardSun = sampleCloud(plane + screenLight * planeOffset, time, u).density;
+    // Reuse the domain warp. Shadowing only needs the broad cloud shape.
+    float shadow = fbm2_4(mainSample.warped + screenLight * planeOffset);
+    float cutoff = mix(0.700, 0.285, pow(cover, 0.82));
+    float towardSun = smoothstep(cutoff, cutoff + 0.21, shadow);
     float rim = pow(clamp(1.0 - towardSun, 0.0, 1.0), 1.55)
         * smoothstep(0.03, 0.55, density);
     float thick = density * (1.0 - towardSun * 0.55);
@@ -577,8 +574,11 @@ float3 addGround(float3 color, float2 uv, constant AtmosphereUniforms &u) {
     float storm = clamp(u.weather.x * 0.45 + u.weather.w * 0.45, 0.0, 1.0);
     float moonIllum = clamp(u.moon.w, 0.0, 1.0);
     float parallax = clamp(u.motion.x, -2.5, 2.5);
-    float pitchShift = clamp(u.motion.y, -1.2, 1.2) * 0.055;
+    float pitchShift = 0.0;
     float baseHorizon = kHorizonY + pitchShift;
+
+    // Most sky pixels are above the highest possible silhouette.
+    if (uv.y < baseHorizon - 0.15) { return color; }
 
     // 采样真实天际线颜色作为空气透视基准，确保山峦与天空浑然一体。
     float3 haze = skyGradient(float2(uv.x, clamp(baseHorizon - 0.015, 0.05, 0.95)), u);
@@ -597,6 +597,65 @@ float3 addGround(float3 color, float2 uv, constant AtmosphereUniforms &u) {
     farBase *= mix(1.0, 0.45, storm);
     midBase *= mix(1.0, 0.42, storm);
     nearBase *= mix(1.0, 0.40, storm);
+
+    if (u.sun.z < -0.5) {
+        // A shallow alluvial plain. Distant woods are separated by humid air.
+        float x = uv.x + parallax * 0.046;
+        float y = uv.y - baseHorizon;
+        if (y < -0.056) { return color; }
+        float skyLight = saturate(day + 0.28 * golden);
+        float farLine = 0.025 * noise2(float2(x * 3.0, 1.8))
+                      + 0.006 * noise2(float2(x * 14.0, 2.1));
+        float ridge = smoothstep(-0.003, 0.002, y + farLine + 0.016);
+        float3 scene = mix(color, mix(farBase, haze, 0.65), ridge * 0.75);
+        float3 forest = mix(nearBase, float3(0.13, 0.24, 0.17) * rimTint, skyLight);
+        for (int i = 0; i < 2; ++i) {
+            float xi = (x + float(i) * (3.19 + parallax * 0.026)) * aspect;
+            float crown = noise2(float2(xi * 32.0, 4.3)) * 0.011
+                        + noise2(float2(xi * 110.0, 1.6)) * 0.006
+                        + noise2(float2(xi * 420.0, 7.3)) * 0.002;
+            float tree = y + crown - float(i) * 0.012 + 0.008;
+            float3 trees = mix(forest, haze, (i == 0 ? 0.51 : 0.24) + 0.06 * storm);
+            scene = mix(scene, trees, smoothstep(-0.0009, 0.0009, tree));
+        }
+        if (y < 0.009) { return scene; }
+
+        // Unequal horizontal terraces and rotated field boundaries prevent radial streaks.
+        float depth = saturate((y - 0.009) / 0.35);
+        float sx = (uv.x - 0.47) * aspect;
+        float2 p = float2(sx * 1.65, 1.0) / (depth + 0.14);
+        p.x += parallax * 0.32;
+        // Wind-cut field edges and long irregular bands, with a few narrow hedgerows.
+        float2 farm = float2(p.x * 1.24 + p.y * 0.68, p.y * 3.7 - p.x * 0.86);
+        float breeze = noise2(p * float2(11.0, 6.0) + float2(time * 0.06, 0.0));
+        farm.y += 0.53 * noise2(p * 1.24) + 0.19 * sin(farm.x * 1.6);
+        farm.x += 0.18 * sin(farm.y * 0.9) + hash11(floor(farm.y)) * 3.0;
+        float2 tile = floor(farm);
+        float seed = hash21(tile);
+        float grain = noise2(p * float2(128.0, 310.0));
+        float fine = hash21(floor(p * float2(480.0, 630.0)));
+        float variation = noise2(p * float2(3.0, 4.2));
+        float3 green = mix(float3(0.20, 0.31, 0.12), float3(0.56, 0.60, 0.24),
+                           0.38 * seed + 0.62 * variation);
+        float harvest = smoothstep(0.36, 0.86, hash21(tile + 73.5) * 0.52 + variation * 0.48);
+        float3 crops = mix(green, float3(0.76, 0.60, 0.26), harvest);
+        float2 edgeDistance = abs(fract(farm) - 0.5);
+        float bank = smoothstep(0.487, 0.50, max(edgeDistance.x, edgeDistance.y));
+        crops *= 0.69 + 0.33 * grain + 0.14 * fine + 0.14 * breeze;
+        crops *= 1.0 - 0.22 * bank;
+        float shadow = smoothstep(0.24, 0.70, noise2(p * 1.75 + time * 0.009));
+        crops *= mix(0.65, 1.09, shadow);
+        float edgeBand = fract(farm.y);
+        float thicket = noise2(float2(p.x * 16.0, tile.y + 4.2));
+        float hedge = smoothstep(0.43, 0.62, thicket) * smoothstep(0.34, 0.61, seed);
+        float top = 0.06 + 0.16 * thicket + 0.05 * grain;
+        float leaves = (1.0 - smoothstep(top - 0.028, top, edgeBand)) * hedge;
+        crops = mix(crops, float3(0.10, 0.20, 0.095) * (0.6 + grain + edgeBand), leaves);
+        crops = mix(crops, float3(0.80, 0.86, 0.93), saturate(u.weather.z * 1.6));
+        float3 field = mix(nearBase * (0.7 + 0.52 * seed), crops * rimTint, skyLight);
+        field = mix(field, haze, 0.58 * exp(-depth * 5.8));
+        return mix(scene, field, smoothstep(0.009, 0.014, y));
+    }
 
     float waterLine = clamp(0.835 + pitchShift * 0.72, 0.72, 0.92);
     float baseRidge = ridgeAt(uv.x, u);
@@ -618,7 +677,7 @@ float3 addGround(float3 color, float2 uv, constant AtmosphereUniforms &u) {
     // 第二层：远山（带轻微背光轮廓与微脊纹理）
     float x1 = uv.x + parallax * 0.052;
     float micro1 = (fbm2_3(float2(x1 * 10.5, 4.7)) - 0.5) * 0.014;
-    float r1 = (baseHorizon + 0.016) - ridgeAt(clamp(fract(x1 * 0.92 + 0.04), 0.0, 1.0), u) * 0.052
+    float r1 = (baseHorizon + 0.016) - ridgeAt(x1 * 0.92 + 0.04, u) * 0.052
         - dem_layered_wave(x1, 6.8, 2.4) * 0.032 + micro1;
     float m1 = smoothstep(r1 - 0.004, r1 + 0.007, uv.y);
     float d1 = clamp((uv.y - r1) / 0.20, 0.0, 1.0);
@@ -666,17 +725,22 @@ float3 addGround(float3 color, float2 uv, constant AtmosphereUniforms &u) {
         // 日/月水面碎光柱
         float2 bodyPos = (u.sun.x >= -2.0) ? celestialPosition(u.sun.x, u.sun.y)
                                            : celestialPosition(u.moon.x, u.moon.y);
-        float shimmerWidth = mix(0.018, 0.068, depth);
-        float dx = (uv.x - bodyPos.x + ripple * 3.8) * aspect;
+        float shimmerWidth = mix(0.012, 0.044, depth);
+        float dx = (uv.x - bodyPos.x + ripple * 5.8) * aspect;
         float glitterMask = exp(-(dx * dx) / max(shimmerWidth * shimmerWidth, 0.0002));
-        float sparkle = 0.55 + 0.45 * sin(uv.y * 145.0 - time * 2.1 + waveA * 2.4);
+        // Short, discontinuous highlights rather than parallel rings.
+        float2 waterUV = float2(uv.x * aspect, log(1.0 + depth * 3.0));
+        float swell = noise2(waterUV * float2(14.0, 41.0) + float2(0.0, time * 0.12));
+        float cap = noise2(waterUV * float2(58.0, 87.0) + float2(time * 0.21, swell * 2.2));
+        float sparkle = smoothstep(0.43, 0.86, 0.36 * swell + 0.64 * cap);
+        waterCol *= 0.91 + 0.16 * swell + 0.08 * cap;
         float bodyVisible = (u.sun.x >= -2.0)
             ? smoothstep(-1.5, 2.0, u.sun.x) * (1.0 - smoothstep(0.55, 0.90, u.weather.x))
-            : smoothstep(-1.0, 3.0, u.moon.x) * (0.25 + 0.75 * moonIllum) * (1.0 - smoothstep(0.60, 0.95, u.weather.x));
+            : smoothstep(-1.0, 3.0, u.moon.x) * moonIllum * (1.0 - smoothstep(0.60, 0.95, u.weather.x));
         float3 glintColor = (u.sun.x >= -2.0)
             ? mix(float3(1.0, 0.62, 0.26), float3(1.0, 0.97, 0.88), day)
             : float3(0.72, 0.84, 1.0);
-        waterCol += glintColor * glitterMask * sparkle * bodyVisible * mix(0.58, 0.22, depth);
+        waterCol += glintColor * glitterMask * sparkle * bodyVisible * mix(0.78, 0.36, depth);
 
         // 微妙的底部暗角收尾，保持水面开阔通透无对称弧影
         waterCol *= mix(1.0, 0.72, smoothstep(0.42, 1.0, depth));
@@ -691,20 +755,34 @@ float3 addGround(float3 color, float2 uv, constant AtmosphereUniforms &u) {
 fragment float4 atmosphereFragment(VertexOut in [[stage_in]],
                                    constant AtmosphereUniforms &u [[buffer(0)]]) {
     float2 uv = in.uv;
+    // Below the DEM feather no colour is sampled unless precipitation or glass is active.
+    if (u.sun.z > 0.0 && uv.y > u.sun.z + 0.13 &&
+        u.weather.y + u.weather.z <= 0.01 && u.weather.w <= 0.01) {
+        return float4(0.0);
+    }
     float time = u.viewportTime.z;
     float2 skyUV = uv;
+    if (u.sun.z <= 0.0) {
+        // Move the celestial layer and foreground together, retaining depth parallax.
+        skyUV.x += clamp(u.motion.x, -2.5, 2.5) * 0.083;
+        skyUV.y -= clamp(u.motion.y, -1.2, 1.2) * 0.095;
+    }
     // 对齐实景可见地平线，保留日月圆形与近地平线散射。
     if (u.sun.z > 0.0) { skyUV.y += (kHorizonY - u.sun.z - 0.035) * smoothstep(0.0, max(u.sun.z + 0.08, 0.34), uv.y); }
     float3 color = skyGradient(skyUV, u);
-    color = addStars(color, skyUV, u);
-    color = addMoon(color, skyUV, u, time);
-    color = addSun(color, skyUV, u);
-    color = addClouds(color, skyUV, u, time);
+    // 全遮挡的平原前景无需计算体积云和天体。
+    if (u.sun.z >= -0.5 || skyUV.y <= kHorizonY + 0.015) {
+        color = addStars(color, skyUV, u);
+        color = addMoon(color, skyUV, u, time);
+        color = addSun(color, skyUV, u);
+        color = addClouds(color, skyUV, u, time);
+    }
     // 实景模式先把前景降水贡献存进离屏 alpha，第二遍再与真实地图合成。
+    if (u.sun.z <= 0.0) { color = addGround(color, skyUV, u); }
     float3 dry = color;
     color = addPrecipitation(color, uv, u, time);
     float rainLight = saturate(max(color.b - dry.b, color.r - dry.r));
-    if (u.sun.z <= 0.0) { color = addGround(color, uv, u); }
+
 
     // 轻微镜头曝光与柔和肩部压高光，避免塑料过曝。
     color = max(color, float3(0.0));
@@ -716,6 +794,10 @@ fragment float4 atmosphereFragment(VertexOut in [[stage_in]],
     // 8-bit 抖动，消除天空渐变色带。
     float2 fc = uv * u.viewportTime.xy;
     float dither = (hash11(dot(fc, float2(12.9898, 78.233)) + floor(time * 24.0)) - 0.5) / 255.0;
+    if (u.sun.z <= 0.0 && u.weather.y <= 0.04 && u.weather.w < 0.5) {
+        float2 offset = uv - 0.5;
+        color *= 1.0 - dot(offset, offset) * 0.38;
+    }
     return float4(clamp(color + dither, 0.0, 1.0), u.sun.z > 0.0 ? rainLight : 1.0);
 }
 
@@ -728,7 +810,8 @@ fragment float4 surfaceFragment(VertexOut in [[stage_in]],
     float2 uv = in.uv;
     float aspect = u.viewportTime.x / max(u.viewportTime.y, 1.0);
     float time = u.viewportTime.z;
-    float3 color = sceneTexture.sample(linearSampler, uv).rgb;
+    float4 sceneSample = sceneTexture.sample(linearSampler, uv);
+    float3 color = sceneSample.rgb;
     float glass = 0.0;
     float wet = clamp(max(u.weather.y, u.weather.w * 0.86), 0.0, 1.0);
 
@@ -787,8 +870,8 @@ fragment float4 surfaceFragment(VertexOut in [[stage_in]],
     float vignette = clamp(1.0 - dot(vuv, vuv) * 0.38, 0.78, 1.0);
     color *= vignette;
     if (u.sun.z > 0.0) {
-        float sky = 1.0 - smoothstep(max(0.0, u.sun.z - 0.04), min(1.0, u.sun.z + 0.19), uv.y);
-        float precip = sceneTexture.sample(linearSampler, uv).a;
+        float sky = 1.0 - smoothstep(max(0.0, u.sun.z - 0.04), min(1.0, u.sun.z + 0.12), uv.y);
+        float precip = sceneSample.a;
         float opacity = saturate(glass + precip);
         float3 front = mix(float3(0.70, 0.82, 0.98) * precip, color, glass);
         return float4(mix(front, color, sky), mix(opacity, 1.0, sky));

@@ -11,7 +11,7 @@ import SwiftUI
 import UIKit
 
 /// 监听 window 可见性以配合省电闸门暂停渲染。
-final class DEMReliefMTKView: MTKView {
+final class DEMReliefMTKView: WeatherRenderSurface {
     var onWindowVisibilityChange: ((Bool) -> Void)?
 
     override func didMoveToWindow() {
@@ -20,14 +20,23 @@ final class DEMReliefMTKView: MTKView {
     }
 }
 
-struct DEMRelief3DScene: UIViewRepresentable, TerrainSceneRendering {
+enum TerrainOrigin: String {
+    case loading = "地形加载中"
+    case measured = "高程网格"
+    case fallback = "示意地形"
+}
+
+struct DEMRelief3DScene: UIViewRepresentable {
     static let mode = TerrainEngineMode.c
 
     let site: TerrainSite
     let state: AtmosphereVisualState
     let style: TerrainMapStyle
+    var origin: Binding<TerrainOrigin>
 
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("zs.weather.stillScene") private var stillScene = false
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -37,7 +46,7 @@ struct DEMRelief3DScene: UIViewRepresentable, TerrainSceneRendering {
         let mtkView = DEMReliefMTKView(frame: .zero, device: MTLCreateSystemDefaultDevice())
         mtkView.colorPixelFormat = .bgra8Unorm
         mtkView.depthStencilPixelFormat = .depth32Float
-        mtkView.preferredFramesPerSecond = 30
+        mtkView.configureBudget()
         mtkView.isOpaque = false
         mtkView.backgroundColor = .clear
         mtkView.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
@@ -53,6 +62,8 @@ struct DEMRelief3DScene: UIViewRepresentable, TerrainSceneRendering {
             context.coordinator.renderer = renderer
         }
 
+        context.coordinator.origin = origin
+        context.coordinator.animated = state.thunderstorm && !reduceMotion && !stillScene
         context.coordinator.attach(view: mtkView)
         context.coordinator.setSceneActive(scenePhase == .active)
         mtkView.onWindowVisibilityChange = { [weak coordinator = context.coordinator] visible in
@@ -63,7 +74,10 @@ struct DEMRelief3DScene: UIViewRepresentable, TerrainSceneRendering {
     }
 
     func updateUIView(_ uiView: DEMReliefMTKView, context: Context) {
-        context.coordinator.renderer?.update(site: site, state: state, style: style)
+        let changed = context.coordinator.renderer?.update(site: site, state: state, style: style) == true
+        context.coordinator.origin = origin
+        context.coordinator.animated = state.thunderstorm && !reduceMotion && !stillScene
+        if changed { context.coordinator.invalidate() }
         context.coordinator.setSceneActive(scenePhase == .active)
         context.coordinator.loadDEMIfNeeded(for: site)
     }
@@ -78,8 +92,12 @@ struct DEMRelief3DScene: UIViewRepresentable, TerrainSceneRendering {
     @MainActor
     final class Coordinator: NSObject {
         weak var view: DEMReliefMTKView?
+        var origin: Binding<TerrainOrigin>?
         var renderer: DEMReliefMetalRenderer?
 
+        var animated = false
+        private var rendering = false
+        private var continuous = false
         private var sceneIsActive = true
         private var appIsActive = true
         private var windowIsVisible = false
@@ -130,8 +148,19 @@ struct DEMRelief3DScene: UIViewRepresentable, TerrainSceneRendering {
                 sceneIsActive: sceneIsActive,
                 appIsActive: appIsActive
             )
-            view?.isPaused = !shouldRender
-            renderer?.isActive = shouldRender
+            let running = shouldRender && animated
+            guard rendering != shouldRender || continuous != running || view?.enableSetNeedsDisplay != !running else { return }
+            rendering = shouldRender
+            continuous = running
+            renderer?.isActive = rendering
+            view?.isPaused = !continuous
+            view?.enableSetNeedsDisplay = !continuous
+            invalidate()
+        }
+
+        // 地形没有逐帧动画时，仅相机、光照、网格和尺寸变化需要重绘。
+        func invalidate() {
+            if rendering && !continuous { view?.setNeedsDisplay() }
         }
 
         func loadDEMIfNeeded(for site: TerrainSite) {
@@ -140,19 +169,19 @@ struct DEMRelief3DScene: UIViewRepresentable, TerrainSceneRendering {
             }
             loadedSite = site
 
-            // 站点变更时立即刷新 fallback 网格，避免旧山体残留。
-            let fallback = ElevationGridService.fallbackGrid(
-                latitude: site.latitude,
-                longitude: site.longitude,
-                elevation: site.elevation,
-                relief: site.relief,
-                bearing: site.bearing
-            )
-            renderer?.updateMesh(DEMTerrainMeshBuilder.buildMesh(from: fallback, resolution: 65))
-
             fetchTask?.cancel()
             fetchTask = Task { [weak self] in
                 guard !Task.isCancelled else { return }
+                self?.origin?.wrappedValue = .loading
+                let fallback = await Task.detached(priority: .userInitiated) {
+                    let grid = ElevationGridService.fallbackGrid(
+                        latitude: site.latitude, longitude: site.longitude,
+                        elevation: site.elevation, relief: site.relief, bearing: site.bearing)
+                    return DEMTerrainMeshBuilder.buildMesh(from: grid, resolution: 65)
+                }.value
+                guard !Task.isCancelled else { return }
+                self?.renderer?.updateMesh(fallback)
+                self?.invalidate()
                 do {
                     let grid = try await ElevationGridService.shared.fetch(
                         latitude: site.latitude,
@@ -161,12 +190,18 @@ struct DEMRelief3DScene: UIViewRepresentable, TerrainSceneRendering {
                         now: Date()
                     )
                     guard !Task.isCancelled else { return }
-                    let mesh = DEMTerrainMeshBuilder.buildMesh(from: grid, resolution: 65)
+                    let mesh = await Task.detached(priority: .userInitiated) {
+                        DEMTerrainMeshBuilder.buildMesh(from: grid, resolution: 65)
+                    }.value
+                    guard !Task.isCancelled else { return }
                     await MainActor.run { [weak self] in
+                        self?.origin?.wrappedValue = .measured
                         self?.renderer?.updateMesh(mesh)
+                        self?.invalidate()
                     }
                 } catch {
-                    // 网络失败/超时静默保留 fallback 浮雕网格。
+                    guard !Task.isCancelled else { return }
+                    self?.origin?.wrappedValue = .fallback
                 }
             }
         }
@@ -182,6 +217,7 @@ struct DEMRelief3DScene: UIViewRepresentable, TerrainSceneRendering {
         func teardown() {
             fetchTask?.cancel()
             fetchTask = nil
+            origin = nil
             let center = NotificationCenter.default
             for observer in observers {
                 center.removeObserver(observer)

@@ -57,7 +57,7 @@ struct HourlyStrip: View {
                         .frame(width: contentWidth, height: 38)
                         .padding(.horizontal, 2)
                 }
-                HStack(spacing: 8) {
+                LazyHStack(spacing: 8) {
                     ForEach(Array(points.enumerated()), id: \.element.id) { index, point in
                         column(index: index, point: point)
                     }

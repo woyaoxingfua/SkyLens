@@ -32,6 +32,7 @@ struct DEMPackedVertex {
 
 final class DEMReliefMetalRenderer: NSObject, MTKViewDelegate {
 
+    private static let programs = WeatherPipelineCache()
     private let device: MTLDevice
     private let commandQueue: MTLCommandQueue?
     private let pipelineState: MTLRenderPipelineState?
@@ -60,7 +61,9 @@ final class DEMReliefMetalRenderer: NSObject, MTKViewDelegate {
         self.state = state
         self.style = style
         self.commandQueue = device.makeCommandQueue()
-        self.pipelineState = Self.makePipeline(device: device)
+        self.pipelineState = Self.programs.pipeline(device, key: "relief") {
+            Self.makePipeline(device: device)
+        }
 
         let depthDesc = MTLDepthStencilDescriptor()
         depthDesc.depthCompareFunction = .less
@@ -69,22 +72,14 @@ final class DEMReliefMetalRenderer: NSObject, MTKViewDelegate {
 
         super.init()
 
-        // 首帧立即装载确定性 fallback 网格，避免空白帧。
-        let initialGrid = ElevationGridService.fallbackGrid(
-            latitude: site.latitude,
-            longitude: site.longitude,
-            elevation: site.elevation,
-            relief: site.relief,
-            bearing: site.bearing
-        )
-        let initialMesh = DEMTerrainMeshBuilder.buildMesh(from: initialGrid, resolution: 65)
-        updateMesh(initialMesh)
     }
 
-    func update(site: TerrainSite, state: AtmosphereVisualState, style: TerrainMapStyle) {
+    func update(site: TerrainSite, state: AtmosphereVisualState, style: TerrainMapStyle) -> Bool {
+        guard self.site != site || self.state != state || self.style != style else { return false }
         self.site = site
         self.state = state
         self.style = style
+        return true
     }
 
     func updateMesh(_ mesh: DEMTerrainMeshData) {
@@ -149,7 +144,7 @@ final class DEMReliefMetalRenderer: NSObject, MTKViewDelegate {
         guard size.width >= 1, size.height >= 1 else { return }
 
         let aspect = Float(size.width / size.height)
-        let elapsed = Float(CACurrentMediaTime() - startTime)
+        let elapsed = view.enableSetNeedsDisplay ? 0 : Float(CACurrentMediaTime() - startTime)
         var uniforms = buildUniforms(aspect: aspect, elapsed: elapsed)
 
         renderPass.colorAttachments[0].loadAction = .clear

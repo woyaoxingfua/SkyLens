@@ -126,16 +126,24 @@ enum WeatherTimeFormatter {
     ///     `yyyy`/`MM` 解析会被本地化规则改写）。
     /// - Returns: 解析出的绝对时刻；**全部格式都失败 → nil**
     ///   （调用方据此如实退回原始串，**绝不**编造时刻）。
+    private static var isoParserCache: [String: DateFormatter] = [:]
+
     static func parseISO8601(_ raw: String, locale: Locale? = nil) -> Date? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let resolvedLocale = locale ?? Locale(identifier: "en_US_POSIX")
         for format in iso8601CandidateFormats {
-            let formatter = DateFormatter()
-            formatter.locale = resolvedLocale
-            // 🔴 解析基准固定 UTC：串尾的 `Z` / 偏移只是被解析，不参与运算。
-            formatter.timeZone = TimeZone(secondsFromGMT: 0)
-            formatter.dateFormat = format
+            let key = resolvedLocale.identifier + "|" + format
+            let formatter: DateFormatter
+            if let cached = isoParserCache[key] {
+                formatter = cached
+            } else {
+                formatter = DateFormatter()
+                formatter.locale = resolvedLocale
+                formatter.timeZone = TimeZone(secondsFromGMT: 0)
+                formatter.dateFormat = format
+                isoParserCache[key] = formatter
+            }
             if let parsed = formatter.date(from: trimmed) { return parsed }
         }
         return nil

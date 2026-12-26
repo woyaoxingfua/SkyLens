@@ -82,6 +82,7 @@ struct PrimarySourceRouter: Sendable {
             if configured && !ordered.contains(id) { ordered.append(id) }
         }
         switch preference {
+        case .openMeteo: return []
         case .automatic:
             append(.caiyun, if: caiyunConfigured)
             append(.qWeather, if: qWeatherConfigured)
@@ -104,6 +105,19 @@ struct PrimarySourceRouter: Sendable {
                preferredOrder: [SourceID] = [.caiyun, .qWeather],
                now: Date,
                timeZone: TimeZone = .current) async -> ResolvedWeatherBundle {
+        let (feeds, excluded, degraded) = await prepare(results, order: preferredOrder, now: now)
+        return Self.fuse(openMeteo: openMeteo,
+                         region: region,
+                         feeds: feeds,
+                         excluded: excluded,
+                         preferredOrder: preferredOrder,
+                         now: now,
+                         timeZone: timeZone,
+                         degradedSources: degraded)
+    }
+
+    private func prepare(_ results: [PrimarySourceFetchResult], order preferredOrder: [SourceID],
+                         now: Date) async -> ([DomesticWeatherData], Set<SourceID>, [SourceID]) {
         var degraded: [SourceID] = []
         var excluded = Set<SourceID>()
         var feeds: [DomesticWeatherData] = []
@@ -127,14 +141,84 @@ struct PrimarySourceRouter: Sendable {
                 if !degraded.contains(id) { degraded.append(id) }
             }
         }
-        return Self.fuse(openMeteo: openMeteo,
-                         region: region,
-                         feeds: feeds,
-                         excluded: excluded,
-                         preferredOrder: preferredOrder,
-                         now: now,
-                         timeZone: timeZone,
-                         degradedSources: degraded)
+        return (feeds, excluded, degraded)
+    }
+
+    /// 仅在主源缺少展示快照的必要数据时才执行全球预报请求。
+    func primary(location: LocationInfo, region: WeatherRegion,
+                 results: [PrimarySourceFetchResult], preferredOrder: [SourceID],
+                 now: Date, timeZone: TimeZone,
+                 fallback: () async throws -> WeatherSnapshot) async rethrows -> ResolvedWeatherBundle {
+        let (feeds, excluded, degraded) = await prepare(results, order: preferredOrder, now: now)
+        let eligible = feeds.filter { preferredOrder.contains($0.sourceID) && !excluded.contains($0.sourceID) }
+        if region == .china {
+            for id in preferredOrder {
+                guard let data = eligible.first(where: { $0.sourceID == id }),
+                      let bundle = Self.standalone(data, location: location, now: now,
+                                                   timeZone: timeZone, degraded: degraded) else { continue }
+                return bundle
+            }
+        }
+        var global = try await fallback()
+        global.location = location
+        return Self.fuse(openMeteo: global, region: region, feeds: eligible,
+                         excluded: excluded, preferredOrder: preferredOrder, now: now,
+                         timeZone: timeZone, degradedSources: degraded)
+    }
+
+    static func standalone(_ data: DomesticWeatherData, location: LocationInfo,
+                           now: Date, timeZone: TimeZone, degraded: [SourceID] = []) -> ResolvedWeatherBundle? {
+        let local = calendar(in: timeZone)
+        guard let current = data.realtime, let temperature = current.temperature,
+              let apparent = current.apparentTemperature, let code = current.weatherCode,
+              let hourly = data.hourly, !hourly.isEmpty,
+              let daily = data.daily, let today = daily.first,
+              local.isDate(today.date, inSameDayAs: now) else { return nil }
+        let daylight = current.isDay ?? (AtmosphereStateBuilder.solarPosition(
+            for: now, latitude: location.latitude, longitude: location.longitude, timeZone: timeZone
+        ).altitude > 0)
+        let snapshot = WeatherSnapshot(
+            location: location, temperature: temperature, apparentTemperature: apparent,
+            weatherCode: code, windSpeed: current.windSpeed, windDirection: current.windDirection,
+            humidity: current.humidity, isDay: daylight, hourly: Array(hourly.prefix(72)),
+            dailyHigh: today.tempMax, dailyLow: today.tempMin, daily: Array(daily.prefix(15)),
+            pressureMSL: current.pressureMSL, sunrise: today.sunrise, sunset: today.sunset,
+            visibility: current.visibility, dewPoint: current.dewPoint, cloudCover: current.cloudCover,
+            windGusts: current.windGusts, fetchedAt: data.fetchedAt,
+            precipitation: current.precipitation, uvIndex: current.uvIndex, minutely15: data.minutely,
+            qWeatherObservation: current.qWeatherObservation)
+        let id = data.sourceID
+        var fields: [WeatherFieldKey: SourceID] = [.temperature: id, .apparentTemperature: id, .weatherCode: id]
+        if current.windSpeed != nil { fields[.windSpeed] = id }
+        if current.windDirection != nil { fields[.windDirection] = id }
+        if current.humidity != nil { fields[.humidity] = id }
+        if current.dewPoint != nil { fields[.dewPoint] = id }
+        if current.windGusts != nil { fields[.windGust] = id }
+        if current.visibility != nil { fields[.visibility] = id }
+        if current.pressureMSL != nil { fields[.pressure] = id }
+        if current.cloudCover != nil { fields[.cloudCover] = id }
+        if current.uvIndex != nil { fields[.uvIndex] = id }
+        if current.precipitation != nil { fields[.precipitation] = id }
+        if hourly.contains(where: { $0.precipitationProbability != nil }) ||
+           data.minutely?.contains(where: { $0.probability != nil }) == true {
+            fields[.precipitationProbability] = id
+        }
+        var segments: [SourceSegmentAttribution] = [
+            .init(id: "realtime", capability: "realtime", sourceID: id, rangeDescription: "当前实况"),
+            .init(id: "hourly-domestic", capability: "hourlyForecast", sourceID: id,
+                  rangeDescription: "逐时 \(snapshot.hourly.count) 小时"),
+            .init(id: "daily-domestic", capability: "dailyForecast", sourceID: id,
+                  rangeDescription: "近期 \(snapshot.daily?.count ?? 0) 天")
+        ]
+        if data.minutely?.isEmpty == false {
+            segments.append(.init(id: "minutely-2h", capability: "minutelyPrecipitation",
+                                  sourceID: id, rangeDescription: "短时降水"))
+        }
+        return ResolvedWeatherBundle(snapshot: snapshot, primarySourceID: id, domesticSourceID: id,
+                                     fieldSources: fields, aqiSource: current.aqi == nil ? nil : id,
+                                     aqiValue: current.aqi, segments: segments, divergences: [],
+                                     usedSources: [id], degradedSources: degraded, resolvedAt: now,
+                                     warnings: data.warnings)
     }
 
     /// 仅成功数据源的便捷路由入口（按偏好/已排除过滤）。
@@ -199,7 +283,7 @@ struct PrimarySourceRouter: Sendable {
                                                      capability: "fallback",
                                                      sourceID: .openMeteoForecast,
                                                      rangeDescription: region == .china
-                                                        ? "国内高精度源未配置或不可用" : "海外/未知地区默认"))
+                                                        ? "全球预报（已选择或国内源不可用）" : "海外/未知地区默认"))
             return ResolvedWeatherBundle(snapshot: openMeteo,
                                          primarySourceID: .openMeteoForecast,
                                          domesticSourceID: nil,
@@ -217,6 +301,7 @@ struct PrimarySourceRouter: Sendable {
         let primaryFeed = orderedFeeds[0]
         let primaryID = primaryFeed.sourceID
         var snapshot = openMeteo
+        snapshot.qWeatherObservation = primaryFeed.realtime?.qWeatherObservation
         var fieldSources: [WeatherFieldKey: SourceID] = [:]
         for key in WeatherFieldKey.allCases { fieldSources[key] = .openMeteoForecast }
         var usedSources: [SourceID] = []
@@ -269,6 +354,18 @@ struct PrimarySourceRouter: Sendable {
             snapshot.windDirection = value
             fieldSources[.windDirection] = windDirection.1
             addUsed(&usedSources, windDirection.1)
+        }
+        let dew = pickRealtime { $0.dewPoint }
+        if let value = dew.0 {
+            snapshot.dewPoint = value
+            fieldSources[.dewPoint] = dew.1
+            addUsed(&usedSources, dew.1)
+        }
+        let gust = pickRealtime { $0.windGusts }
+        if let value = gust.0 {
+            snapshot.windGusts = value
+            fieldSources[.windGust] = gust.1
+            addUsed(&usedSources, gust.1)
         }
         let visibility = pickRealtime { $0.visibility }
         if let value = visibility.0 {

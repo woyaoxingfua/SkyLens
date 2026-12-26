@@ -3,7 +3,7 @@
 //  ZhishengWeather（主 App target）
 //
 //  主屏容器：NavigationStack / 深链与快捷方式路由 / 共享刷新任务 /
-//  二段下拉状态机（0–70pt 刷新，70–115pt 深拉过渡，>=115pt 进入纯净实景）/
+//  二段下拉状态机（按手指位移预览，松手后执行）/
 //  左右滑动切城 / 底部极简悬浮 Dock（多源·雷达·观测·纯净）。
 //
 
@@ -11,10 +11,132 @@ import CoreSpotlight
 import SwiftUI
 import UIKit
 
-private struct HomePullOffsetKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = nextValue()
+/// Observe the scroll view's own pan so inertial scrolling never becomes a second-floor pull.
+private struct HomePanObserver: UIViewRepresentable {
+    let mode: WeatherViewMode
+    let changed: (CGFloat) -> Void
+    let ended: (CGFloat) -> Void
+    let horizontal: (CGSize) -> Void
+
+    func makeUIView(context: Context) -> Probe { Probe() }
+    func updateUIView(_ view: Probe, context: Context) { view.callbacks = self; view.noteUpdate() }
+    static func dismantleUIView(_ view: Probe, coordinator: ()) { view.detach() }
+
+    final class Probe: UIView {
+        weak var scroll: UIScrollView?
+        var callbacks: HomePanObserver?
+        private var eligible = false
+        private var meter: CADisplayLink?
+        private var start: CFTimeInterval?
+        private var sample = ScrollSample()
+        func noteUpdate() {
+            if meter != nil { sample.updates += 1 }
+        }
+        private func beginMeter() {
+            guard meter == nil, ScrollDiagnostics.shared.enabled,
+                  callbacks?.mode == .overview || callbacks?.mode == .multiSource else { return }
+            sample = ScrollSample()
+            start = nil
+            let link = CADisplayLink(target: self, selector: #selector(measure(_:)))
+            link.add(to: .main, forMode: .common)
+            meter = link
+        }
+        private func finishMeter() {
+            meter?.invalidate()
+            meter = nil
+            if let mode = callbacks?.mode, sample.count > 0 {
+                ScrollDiagnostics.shared.record(sample, mode: mode)
+            }
+            sample = ScrollSample()
+        }
+        @objc private func measure(_ link: CADisplayLink) {
+            guard let scroll, scroll.isDragging || scroll.isDecelerating else { finishMeter(); return }
+            let now = CACurrentMediaTime()
+            if let start { sample.add((now - start) * 1000) }
+            start = now
+        }
+
+        #if DEBUG
+        // Record run-loop cadence only while dragging/decelerating on fixed fixtures.
+        private var probeLink: CADisplayLink?
+        private var previousTick: CFTimeInterval?
+        private var intervals: [Double] = []
+        private static var sampleNumber = 0
+
+        @objc private func sampleScroll(_ link: CADisplayLink) {
+            guard let scroll, scroll.isDragging || scroll.isDecelerating else {
+                previousTick = nil
+                guard !intervals.isEmpty else { return }
+                Self.sampleNumber += 1
+                let file = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("scroll-\(Self.sampleNumber).json")
+                try? JSONEncoder().encode(intervals).write(to: file)
+                intervals.removeAll(keepingCapacity: true)
+                return
+            }
+            if let previousTick { intervals.append((link.timestamp - previousTick) * 1000) }
+            previousTick = link.timestamp
+        }
+        #endif
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            detach()
+            guard window != nil else { return }
+            isUserInteractionEnabled = false
+            var ancestor = superview
+            while let node = ancestor {
+                if let host = node as? UIScrollView {
+                    scroll = host
+                    #if DEBUG
+                    if WeatherFixture.isHome && ProcessInfo.processInfo.arguments.contains("-scrollSample") {
+                        let link = CADisplayLink(target: self, selector: #selector(sampleScroll(_:)))
+                        link.add(to: .main, forMode: .common)
+                        probeLink = link
+                    }
+                    #endif
+                    host.panGestureRecognizer.addTarget(self, action: #selector(track(_:)))
+                    return
+                }
+                ancestor = node.superview
+            }
+        }
+
+        func detach() {
+            finishMeter()
+            #if DEBUG
+            probeLink?.invalidate()
+            probeLink = nil
+            #endif
+            scroll?.panGestureRecognizer.removeTarget(self, action: #selector(track(_:)))
+            scroll = nil
+            eligible = false
+        }
+
+        @objc private func track(_ pan: UIPanGestureRecognizer) {
+            guard let scroll, let callbacks else { return }
+            let translation = pan.translation(in: window)
+            let size = CGSize(width: translation.x, height: translation.y)
+            let offset = scroll.contentOffset.y + scroll.adjustedContentInset.top
+            switch pan.state {
+            case .began:
+                beginMeter()
+                eligible = offset <= 1 && pan.velocity(in: window).y > 0
+            case .changed:
+                if eligible { callbacks.changed(HomeDisplayPreferences.distance(size)) }
+            case .ended:
+                if eligible {
+                    let distance = HomeDisplayPreferences.distance(size)
+                    callbacks.ended(offset < -5 ? distance : 0)
+                }
+                eligible = false
+                callbacks.horizontal(size)
+            case .cancelled, .failed:
+                eligible = false
+                callbacks.ended(0)
+            default: break
+            }
+        }
     }
 }
 
@@ -37,15 +159,30 @@ struct HomeContainerView: View {
     @State private var floodModel = FloodCardModel()
     @State private var earthquakeModel = EarthquakeCardModel()
     @State private var qWeatherModel = QWeatherCardModel()
+    @State private var reference: ReferenceReadings?
+
+    private var referenceRequest: ReferenceRequest? {
+        guard case .loaded(let snapshot) = viewModel.state,
+              let city = viewModel.directory.selectedCity,
+              let bundle = viewModel.resolvedBundle,
+              bundle.primarySourceID == .qWeather || bundle.primarySourceID == .caiyun else { return nil }
+        // The directory switches immediately, while the previous forecast can remain
+        // visible until the new request finishes. Never pair the two cities.
+        #if DEBUG
+        if !WeatherFixture.isHome && !ReferenceRequest.matches(snapshot, city: city) { return nil }
+        #else
+        guard ReferenceRequest.matches(snapshot, city: city) else { return nil }
+        #endif
+        let point = viewModel.resolvedCoordinateForRadar
+        return ReferenceRequest(latitude: point.latitude, longitude: point.longitude,
+                                primary: bundle.primarySourceID, fetchedAt: snapshot.fetchedAt, cityID: city.id)
+    }
     private let credentialStore = SourceCredentialStore.shared
 
     /// 全屏纯净实景开关。
     @State private var isPureScene: Bool
     /// 二段下拉状态。
-    @State private var pullDistance: CGFloat = 0
-    @State private var pullStage: Int = 0
-    @State private var pullRefreshArmed = false
-    @State private var pullDeepArmed = false
+    @State private var pull = PullProgress()
 
     init(viewModel: WeatherViewModel,
          appearance: AppearanceStore,
@@ -98,7 +235,23 @@ struct HomeContainerView: View {
             .onChange(of: spotlightSignature) { _, _ in
                 Task { await indexCitiesForSpotlight() }
             }
+            .task(id: referenceRequest) {
+                guard let request = referenceRequest else { reference = nil; return }
+                guard reference?.request != request else { return }
+                #if DEBUG
+                if WeatherFixture.isHome {
+                    reference = WeatherFixture.reference(for: request)
+                    return
+                }
+                #endif
+                let result = await ReferenceReadings.load(request)
+                guard !Task.isCancelled, referenceRequest == request else { return }
+                reference = result
+            }
             .task(id: attributionRefreshKey) {
+                #if DEBUG
+                if WeatherFixture.isHome { return }
+                #endif
                 guard let city = viewModel.directory.selectedCity else { return }
                 let primary: PrimarySolarInput
                 if case .loaded(let snapshot) = viewModel.state {
@@ -111,47 +264,30 @@ struct HomeContainerView: View {
                                                      now: Date(),
                                                      primarySourceID: viewModel.activePrimarySourceID)
             }
-            .task(id: viewModel.directory.selectedCity?.id) {
-                guard let city = viewModel.directory.selectedCity else { return }
-                let resolved = viewModel.resolvedCoordinateForRadar
-                let latitude = resolved.latitude
-                let longitude = resolved.longitude
-                let radarHidden = CardVisibilityStore.isHidden(.radar)
-                let floodHidden = CardVisibilityStore.isHidden(.flood)
-                let quakeHidden = CardVisibilityStore.isHidden(.earthquake)
-                let qWeatherHidden = CardVisibilityStore.isHidden(.qWeather)
-                let typhoonHidden = CardVisibilityStore.isHidden(.typhoon)
-                var typhoonIsIdle = false
-                if case .idle = typhoonModel.state { typhoonIsIdle = true }
-                async let radar: Void = {
-                    guard !radarHidden else { return }
-                    await radarModel.load(cityID: city.id, latitude: latitude, longitude: longitude)
-                }()
-                async let flood: Void = {
-                    guard !floodHidden else { return }
-                    await floodModel.load(latitude: latitude, longitude: longitude)
-                }()
-                async let earthquake: Void = {
-                    guard !quakeHidden else { return }
-                    await earthquakeModel.load(latitude: latitude, longitude: longitude)
-                }()
-                async let qWeather: Void = {
-                    guard !qWeatherHidden else { return }
-                    await qWeatherModel.load(latitude: latitude, longitude: longitude)
-                }()
-                async let typhoon: Void = {
-                    guard !typhoonHidden, typhoonIsIdle else { return }
+            // 台风入口也在实况页。其余专题仅在真正打开时取数。
+            .task {
+                #if DEBUG
+                if WeatherFixture.isHome { return }
+                #endif
+                if !CardVisibilityStore.isHidden(.typhoon), case .idle = typhoonModel.state {
                     await typhoonModel.load(year: nil)
-                }()
-                _ = await (radar, flood, earthquake, qWeather, typhoon)
+                }
             }
-            // 凭据/国内首选源变更：主链路重新取数使国内高精度源立即生效，并刷新和风卡。
+            .task(id: detailRequest) {
+                #if DEBUG
+                if WeatherFixture.isHome {
+                    if WeatherFixture.showSources, let preview = WeatherFixture.forecastCard() {
+                        qWeatherModel.use(preview)
+                    }
+                    return
+                }
+                #endif
+                guard let request = detailRequest else { return }
+                await loadDetails(request)
+            }
             .onChange(of: credentialStore.revision) { _, _ in
                 Task { @MainActor in
                     await viewModel.refreshForConfigurationChange()
-                    let resolved = viewModel.resolvedCoordinateForRadar
-                    await qWeatherModel.load(latitude: resolved.latitude,
-                                             longitude: resolved.longitude)
                 }
             }
             .navigationDestination(for: CityRoute.self) { route in
@@ -160,6 +296,7 @@ struct HomeContainerView: View {
                     CityListView(viewModel: viewModel)
                 case .settings:
                     SettingsView(lastUpdated: lastUpdatedDate,
+                                 currentBundle: viewModel.resolvedBundle,
                                  timeZone: viewModel.selectedTimeZone,
                                  freshnessWindow: viewModel.freshnessWindowInterval,
                                  appearance: appearance,
@@ -171,16 +308,77 @@ struct HomeContainerView: View {
         }
     }
 
+    struct DetailRequest: Equatable {
+        let mode: WeatherViewMode
+        let cityID: String
+        let latitude: Double
+        let longitude: Double
+        let revision: Int
+        var forecastTime: Date? = nil
+    }
+
+    @State private var completedRequests: [WeatherViewMode: (key: DetailRequest, time: Date)] = [:]
+
+    private var detailRequest: DetailRequest? {
+        guard selectedMode != .overview, !isPureScene, let city = viewModel.directory.selectedCity else { return nil }
+        if case .loaded(let snapshot) = viewModel.state,
+           !ReferenceRequest.matches(snapshot, city: city) { return nil }
+        let point = viewModel.resolvedCoordinateForRadar
+        return DetailRequest(mode: selectedMode, cityID: city.id,
+                             latitude: point.latitude, longitude: point.longitude,
+                             revision: selectedMode == .multiSource ? credentialStore.revision : 0,
+                             forecastTime: selectedMode == .multiSource ? viewModel.resolvedBundle?.resolvedAt : nil)
+    }
+
+    // 独立实例隔离旧城的迟到响应。切回同城同页时短暂复用已加载内容。
+    private func loadDetails(_ request: DetailRequest) async {
+        if let recent = completedRequests[request.mode], recent.key == request,
+           Date().timeIntervalSince(recent.time) < 90 { return }
+        completedRequests.removeValue(forKey: request.mode)
+        let lat = request.latitude
+        let lon = request.longitude
+        switch request.mode {
+        case .overview:
+            return
+        case .radar:
+            guard !CardVisibilityStore.isHidden(.radar) else { return }
+            let card = RadarCardModel()
+            radarModel = card
+            await card.load(cityID: request.cityID, latitude: lat, longitude: lon)
+        case .multiSource:
+            guard !CardVisibilityStore.isHidden(.qWeather) else { return }
+            let card = QWeatherCardModel()
+            if let saved = viewModel.cachedQWeatherCard(latitude: lat, longitude: lon) {
+                card.use(saved)
+                qWeatherModel = card
+            } else {
+                qWeatherModel = card
+                await card.load(latitude: lat, longitude: lon)
+            }
+        case .pro:
+            let flood = FloodCardModel()
+            let quake = EarthquakeCardModel()
+            floodModel = flood
+            earthquakeModel = quake
+            let showFlood = !CardVisibilityStore.isHidden(.flood)
+            let showQuake = !CardVisibilityStore.isHidden(.earthquake)
+            async let water: Void = {
+                if showFlood { await flood.load(latitude: lat, longitude: lon) }
+            }()
+            if showQuake { await quake.load(latitude: lat, longitude: lon) }
+            await water
+        }
+        guard !Task.isCancelled, detailRequest == request else { return }
+        completedRequests[request.mode] = (request, Date())
+    }
+
     // MARK: - 状态分支
 
     @ViewBuilder
     private var rootContent: some View {
         switch viewModel.state {
         case .loading:
-            HomeSceneBackdrop(snapshot: nil,
-                              terrain: viewModel.terrainProfile,
-                              timeZone: viewModel.selectedTimeZone,
-                              intensity: 0)
+            HomeSceneBackdrop(snapshot: nil, intensity: 0)
             loadingView
 
         case .loaded(let snapshot):
@@ -194,30 +392,18 @@ struct HomeContainerView: View {
                           footerText: "更新于 \(timeText(cached.fetchedAt)) · \(message)",
                           footerHighlighted: true)
             } else {
-                HomeSceneBackdrop(snapshot: nil,
-                                  terrain: nil,
-                                  timeZone: viewModel.selectedTimeZone,
-                                  intensity: 0)
+                HomeSceneBackdrop(snapshot: nil, intensity: 0)
                 emptyView(message: message)
             }
         }
     }
 
-    private var deepFraction: CGFloat {
-        let span = max(HomeDisplayPreferences.deepPullThreshold - HomeDisplayPreferences.refreshPullThreshold, 1)
-        let extra = max(0, pullDistance - HomeDisplayPreferences.refreshPullThreshold)
-        return min(1, extra / span)
-    }
+
 
     private func sceneRoot(snapshot: WeatherSnapshot,
                            footerText: String,
                            footerHighlighted: Bool) -> some View {
         ZStack(alignment: .top) {
-            HomeSceneBackdrop(snapshot: snapshot,
-                              terrain: viewModel.terrainProfile,
-                              timeZone: viewModel.selectedTimeZone,
-                              intensity: deepFraction)
-
             if isPureScene {
                 PureWeatherSceneView(snapshot: snapshot,
                                      terrain: viewModel.terrainProfile,
@@ -227,15 +413,13 @@ struct HomeContainerView: View {
                     .transition(.opacity)
                     .zIndex(3)
             } else {
+                HomeSceneBackdrop(snapshot: snapshot, intensity: 0)
                 homeScroll(snapshot: snapshot,
                            footerText: footerText,
                            footerHighlighted: footerHighlighted)
-                    .scaleEffect(1 - 0.045 * deepFraction, anchor: .top)
-                    .opacity(1 - 0.55 * Double(deepFraction))
-                    .offset(y: min(pullDistance * 0.10, 10))
                     .zIndex(1)
 
-                pullCapsule
+                PullIndicator(progressState: pull)
                     .zIndex(4)
 
                 bottomDock
@@ -248,13 +432,6 @@ struct HomeContainerView: View {
                             footerText: String,
                             footerHighlighted: Bool) -> some View {
         ScrollView(.vertical, showsIndicators: false) {
-            GeometryReader { geometry in
-                Color.clear
-                    .preference(key: HomePullOffsetKey.self,
-                                value: geometry.frame(in: .named("homeScroll")).minY)
-            }
-            .frame(height: 0)
-
             WeatherDetailFeedView(
                 snapshot: snapshot,
                 viewModel: viewModel,
@@ -265,6 +442,8 @@ struct HomeContainerView: View {
                 floodModel: floodModel,
                 earthquakeModel: earthquakeModel,
                 qWeatherModel: qWeatherModel,
+                referenceRequest: referenceRequest,
+                reference: reference?.request == referenceRequest ? reference : nil,
                 selectedMode: $selectedMode,
                 footerText: footerText,
                 footerHighlighted: footerHighlighted,
@@ -273,148 +452,49 @@ struct HomeContainerView: View {
             .padding(.horizontal, 18)
             .padding(.top, 8)
             .padding(.bottom, 128)
+            .background(HomePanObserver(mode: selectedMode, changed: updatePull, ended: endPull, horizontal: swipeCity))
         }
-        .mask(
-            VStack(spacing: 0) {
-                Color.black
-                LinearGradient(colors: [.black, .black.opacity(0.12)],
-                               startPoint: .top,
-                               endPoint: .bottom)
-                    .frame(height: 64)
-            }
-            .ignoresSafeArea(edges: .bottom)
-        )
-        .coordinateSpace(name: "homeScroll")
-        .onPreferenceChange(HomePullOffsetKey.self) { offset in
-            handlePull(offset)
+        .overlay(alignment: .bottom) {
+            LinearGradient(colors: [.clear, Theme.background.opacity(0.85)],
+                           startPoint: .top, endPoint: .bottom)
+                .frame(height: 64)
+                .allowsHitTesting(false)
         }
-        .simultaneousGesture(horizontalCitySwipe)
+        .clipped()
+        .id(selectedMode)
+        .accessibilityIdentifier("home.scroll")
+        .onDisappear { resetPull() }
         .allowsHitTesting(!isPureScene)
     }
 
     // MARK: - 二段下拉状态机
 
-    private var pullLabel: String {
-        if pullDeepArmed || pullDistance >= HomeDisplayPreferences.deepPullThreshold {
-            return "松开进入纯净二楼"
+    private func updatePull(_ distance: CGFloat) {
+        let next = HomeDisplayPreferences.stage(distance)
+        if next > pull.stage {
+            UIImpactFeedbackGenerator(style: next == 2 ? .medium : .light).impactOccurred()
         }
-        if pullDistance >= HomeDisplayPreferences.refreshPullThreshold {
-            return "继续深拉 · 前往纯净二楼"
-        }
-        return "下拉刷新"
+        pull.stage = next
+        // Avoid invalidating the whole feed for every subpixel of rubber banding.
+        pull.distance = min((distance / 5).rounded(.down) * 5, HomeDisplayPreferences.deepPullThreshold)
     }
 
-    private var pullIconName: String {
-        if pullDeepArmed || pullDistance >= HomeDisplayPreferences.deepPullThreshold {
-            return "sparkles"
-        }
-        if pullDistance >= HomeDisplayPreferences.refreshPullThreshold {
-            return "arrow.down.to.line"
-        }
-        return "arrow.down"
-    }
-
-    @ViewBuilder
-    private var pullCapsule: some View {
-        if pullDistance > 8 && !isPureScene {
-            let progress = min(1, max(0, pullDistance / max(HomeDisplayPreferences.deepPullThreshold, 1)))
-            let isDeep = pullDeepArmed || pullDistance >= HomeDisplayPreferences.deepPullThreshold
-            VStack(spacing: 0) {
-                VStack(spacing: 5) {
-                    HStack(spacing: 6) {
-                        Image(systemName: pullIconName)
-                            .font(.system(size: 11, weight: .semibold))
-                        Text(pullLabel)
-                            .font(.system(size: 12, weight: .semibold))
-                    }
-                    .foregroundStyle(isDeep || pullDistance >= HomeDisplayPreferences.refreshPullThreshold
-                                     ? Theme.accent : Theme.primaryText)
-                    Capsule(style: .continuous)
-                        .fill(Theme.primaryText.opacity(0.12))
-                        .frame(width: 96, height: 3)
-                        .overlay(alignment: .leading) {
-                            Capsule(style: .continuous)
-                                .fill(isDeep ? Theme.accent : Theme.primaryText.opacity(0.55))
-                                .frame(width: 96 * progress, height: 3)
-                        }
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(.ultraThinMaterial, in: Capsule(style: .continuous))
-                .overlay(
-                    Capsule(style: .continuous)
-                        .stroke(isDeep ? Theme.accent.opacity(0.45) : Theme.primaryText.opacity(0.14),
-                                lineWidth: 0.9)
-                )
-                .scaleEffect(isDeep ? 1.05 : 1.0)
-                .animation(.spring(response: 0.25, dampingFraction: 0.8), value: pullStage)
-                Spacer(minLength: 0)
-            }
-            .padding(.top, 14)
-            .allowsHitTesting(false)
-            .transition(.opacity)
-        }
-    }
-
-    private func handlePull(_ rawOffset: CGFloat) {
+    private func endPull(_ distance: CGFloat) {
+        let stage = HomeDisplayPreferences.stage(distance)
+        resetPull()
         guard !isPureScene else { return }
-        let offset = max(0, rawOffset)
-        let refreshThreshold = HomeDisplayPreferences.refreshPullThreshold
-        let deepThreshold = HomeDisplayPreferences.deepPullThreshold
-
-        if offset > pullDistance {
-            // 下拉阶段：跨段时给轻触觉反馈。
-            if pullStage < 1 && offset >= refreshThreshold {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                pullStage = 1
-            }
-            if offset >= deepThreshold {
-                if pullStage < 2 {
-                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                }
-                pullDeepArmed = true
-                pullRefreshArmed = false
-                pullStage = 2
-            } else if offset >= refreshThreshold {
-                pullRefreshArmed = true
-            }
-            pullDistance = offset
-            return
-        }
-
-        // 回弹（松手）阶段：先判二段，再判一段。
-        if pullDeepArmed && offset < deepThreshold - 22 {
-            pullDeepArmed = false
-            pullRefreshArmed = false
-            resetPull()
-            enterPureScene()
-            return
-        }
-        if pullRefreshArmed && offset < refreshThreshold - 18 {
-            pullRefreshArmed = false
-            resetPull()
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        if stage == 2 { enterPureScene() }
+        else if stage == 1 {
+            #if DEBUG
+            if WeatherFixture.isHome { return }
+            #endif
             Task { await viewModel.refresh() }
-            return
-        }
-        if offset <= 0.5 {
-            resetPull()
-            return
-        }
-        pullDistance = offset
-        // 用户主动把下拉回收到阈值以下但未松手：解除待触发，避免误触。
-        if offset < refreshThreshold - 18 {
-            pullRefreshArmed = false
-            pullDeepArmed = false
-            pullStage = 0
         }
     }
 
     private func resetPull() {
-        pullDistance = 0
-        pullStage = 0
-        pullRefreshArmed = false
-        pullDeepArmed = false
+        pull.distance = 0
+        pull.stage = 0
     }
 
     // MARK: - 纯净实景切换 / 横向切城
@@ -434,21 +514,16 @@ struct HomeContainerView: View {
         }
     }
 
-    private var horizontalCitySwipe: some Gesture {
-        DragGesture(minimumDistance: 30)
-            .onEnded { value in
-                guard !isPureScene else { return }
-                let width = value.translation.width
-                let height = value.translation.height
-                guard abs(width) > max(60, abs(height) * 1.4) else { return }
-                let cities = viewModel.directory.displayCities
-                guard cities.count > 1,
-                      let selectedID = viewModel.directory.selectedID,
-                      let index = cities.firstIndex(where: { $0.id == selectedID }) else { return }
-                let target = width < 0 ? index + 1 : index - 1
-                guard cities.indices.contains(target) else { return }
-                Task { await viewModel.select(cities[target].id) }
-            }
+    private func swipeCity(_ translation: CGSize) {
+        guard !isPureScene else { return }
+        let width = translation.width
+        guard abs(width) > max(60, abs(translation.height) * 1.4) else { return }
+        let cities = viewModel.directory.displayCities
+        guard cities.count > 1, let selectedID = viewModel.directory.selectedID,
+              let index = cities.firstIndex(where: { $0.id == selectedID }) else { return }
+        let target = width < 0 ? index + 1 : index - 1
+        guard cities.indices.contains(target) else { return }
+        Task { await viewModel.select(cities[target].id) }
     }
 
     // MARK: - 底部极简悬浮 Dock
@@ -477,15 +552,15 @@ struct HomeContainerView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("进入纯净实景天气")
+                .accessibilityIdentifier("home.pure")
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 6)
-            .background(.ultraThinMaterial, in: Capsule(style: .continuous))
+            .background(Theme.surface.opacity(0.96), in: Capsule(style: .continuous))
             .overlay(
                 Capsule(style: .continuous)
                     .stroke(Theme.primaryText.opacity(0.12), lineWidth: 0.8)
             )
-            .shadow(color: .black.opacity(colorScheme == .dark ? 0.28 : 0.10), radius: 14, y: 5)
             .padding(.bottom, 10)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
@@ -494,9 +569,8 @@ struct HomeContainerView: View {
     private func dockModeButton(_ mode: WeatherViewMode) -> some View {
         let selected = selectedMode == mode
         return Button {
-            withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
-                selectedMode = mode
-            }
+            guard mode != selectedMode else { return }
+            selectedMode = mode
             mode.save()
         } label: {
             VStack(spacing: 2) {
@@ -513,6 +587,7 @@ struct HomeContainerView: View {
             )
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("mode." + mode.rawValue)
         .accessibilityLabel("\(mode.title)，\(mode.subtitle)")
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
@@ -631,34 +706,117 @@ struct HomeContainerView: View {
 private struct HomeSceneBackdrop: View {
 
     let snapshot: WeatherSnapshot?
-    let terrain: TerrainProfile?
-    let timeZone: TimeZone
     let intensity: CGFloat
-
     @Environment(\.weatherTheme) private var theme
-    @Environment(\.colorScheme) private var colorScheme
+    @AppStorage("zs.weather.homeDrift") private var drift = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var phase
 
-    private var visualState: AtmosphereVisualState {
-        let date = snapshot?.fetchedAt ?? Date()
-        if let snapshot {
-            return AtmosphereStateBuilder.state(snapshot: snapshot,
-                                                date: date,
-                                                timeZone: timeZone,
-                                                terrain: terrain)
+    private var palette: [Color] {
+        let code = snapshot?.weatherCode ?? 0
+        if snapshot?.isDay == false {
+            return [Color(red: 0.035, green: 0.06, blue: 0.16), .indigo.opacity(0.6), .black]
         }
-        return AtmosphereStateBuilder.clearState(date: date,
-                                                 latitude: 39.9042,
-                                                 longitude: 116.4074,
-                                                 timeZone: timeZone)
+        if code >= 45 { return [.indigo, .gray, .cyan.opacity(0.45)] }
+        if code >= 2 { return [.blue.opacity(0.72), .gray.opacity(0.55), .white] }
+        return [.blue, .cyan.opacity(0.7), Color(red: 1, green: 0.86, blue: 0.66)]
     }
 
     var body: some View {
-        AtmosphereRendererView(state: visualState)
-            .scaleEffect(1 + 0.055 * intensity, anchor: .bottom)
-            .overlay(
-                theme.background.opacity(Double(max(0.10, 0.72 - 0.62 * intensity)))
-            )
+        LinearGradient(colors: palette, startPoint: .topLeading, endPoint: .bottomTrailing)
+            .overlay {
+                if drift && !reduceMotion && phase == .active && !ProcessInfo.processInfo.isLowPowerModeEnabled {
+                    HomeLightDrift()
+                }
+            }
+            .overlay(theme.background.opacity(Double(max(0.16, 0.76 - 0.60 * intensity))))
             .ignoresSafeArea()
             .allowsHitTesting(false)
     }
+}
+
+private struct HomeLightDrift: View {
+    @State private var moving = false
+    var body: some View {
+        RadialGradient(colors: [.white.opacity(0.22), .clear], center: .center,
+                       startRadius: 0, endRadius: 190)
+            .offset(x: moving ? 130 : -130, y: -140)
+            .onAppear {
+                withAnimation(.easeInOut(duration: 16).repeatForever(autoreverses: true)) { moving = true }
+            }
+    }
+}
+
+@Observable private final class PullProgress {
+    var distance: CGFloat = 0
+    var stage = 0
+}
+
+private struct PullIndicator: View {
+    let progressState: PullProgress
+    private var pullStage: Int { progressState.stage }
+    private var pullDistance: CGFloat { progressState.distance }
+    private var pullDeepArmed: Bool { pullStage == 2 }
+    private var pullLabel: String {
+        if pullDeepArmed {
+            return "松开进入纯净天气"
+        }
+        if pullDistance >= HomeDisplayPreferences.refreshPullThreshold {
+            return "松开刷新 · 继续下拉进入纯净"
+        }
+        return "下拉刷新"
+    }
+
+    private var pullIconName: String {
+        if pullDeepArmed {
+            return "sparkles"
+        }
+        if pullDistance >= HomeDisplayPreferences.refreshPullThreshold {
+            return "arrow.down.to.line"
+        }
+        return "arrow.down"
+    }
+
+    @ViewBuilder
+    var body: some View {
+        if pullDistance > 8 {
+            let progress = min(1, max(0, pullDistance / max(HomeDisplayPreferences.deepPullThreshold, 1)))
+            let isDeep = pullDeepArmed || pullDistance >= HomeDisplayPreferences.deepPullThreshold
+            VStack(spacing: 0) {
+                VStack(spacing: 5) {
+                    HStack(spacing: 6) {
+                        Image(systemName: pullIconName)
+                            .font(.system(size: 11, weight: .semibold))
+                        Text(pullLabel)
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    .foregroundStyle(isDeep || pullDistance >= HomeDisplayPreferences.refreshPullThreshold
+                                     ? Theme.accent : Theme.primaryText)
+                    Capsule(style: .continuous)
+                        .fill(Theme.primaryText.opacity(0.12))
+                        .frame(width: 96, height: 3)
+                        .overlay(alignment: .leading) {
+                            Capsule(style: .continuous)
+                                .fill(isDeep ? Theme.accent : Theme.primaryText.opacity(0.55))
+                                .frame(width: 96 * progress, height: 3)
+                        }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(Theme.surface.opacity(0.96), in: Capsule(style: .continuous))
+                .overlay(
+                    Capsule(style: .continuous)
+                        .stroke(isDeep ? Theme.accent.opacity(0.45) : Theme.primaryText.opacity(0.14),
+                                lineWidth: 0.9)
+                )
+                .scaleEffect(isDeep ? 1.05 : 1.0)
+                .animation(.spring(response: 0.25, dampingFraction: 0.8), value: pullStage)
+                Spacer(minLength: 0)
+            }
+            .padding(.top, 14)
+            .allowsHitTesting(false)
+            .transition(.opacity)
+        }
+    }
+
 }

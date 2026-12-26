@@ -36,6 +36,18 @@ final class WeatherViewModel {
 
     /// 当前状态。
     private(set) var state: State = .loading
+
+    #if DEBUG
+    func showFixture() {
+        terrainProfile = WeatherFixture.terrain
+        if WeatherFixture.showSources, let bundle = WeatherFixture.sourceBundle() {
+            resolvedBundle = bundle
+            state = .loaded(bundle.snapshot)
+        } else {
+            state = .loaded(WeatherFixture.snapshot)
+        }
+    }
+    #endif
     /// 最近一次定位结果（UI 不直接消费；header 用 snapshot.location）。
     private(set) var location: LocationInfo = .beijing
     /// 定位相关提示（本轮：权限被拒不再静默）。
@@ -58,7 +70,10 @@ final class WeatherViewModel {
     /// `LocationInfo` 无时区字段，故时区从**选中的 `City`** 派生（不改模型 / 不改载荷）。
     /// 缺省 / 非法 IANA 标识 → 设备时区（`WeatherTimeFormatter` 内裁定，保持既有行为）。
     var selectedTimeZone: TimeZone {
-        WeatherTimeFormatter.timeZone(for: directory.selectedCity)
+        #if DEBUG
+        if WeatherFixture.isHome { return WeatherFixture.zone }
+        #endif
+        return WeatherTimeFormatter.timeZone(for: directory.selectedCity)
     }
 
     /// 新鲜度窗口（秒）的只读访问器：供诊断面板 / 陈旧提示复用**同一个**常量，
@@ -77,6 +92,9 @@ final class WeatherViewModel {
     /// 注意：nil（无载荷）在本处仍按既有语义返回 false（不叠加提示），
     /// 故先做 nil 短路，不直接吃 `StalePolicy` 的「nil → 陈旧」约定。
     var isCachedPayloadStale: Bool {
+        #if DEBUG
+        if WeatherFixture.isHome { return false }
+        #endif
         guard let updated = store.updatedAt else { return false }
         return StalePolicy.isStale(lastUpdated: updated, now: Date(), threshold: freshnessWindow)
     }
@@ -459,29 +477,13 @@ final class WeatherViewModel {
             // 诊断：主天气链路上报 —— 尝试在请求前打点，成败在各自分支打点（纯追加，
             // 不改失败隔离；记录器绝不向本方法抛错）。
             await LinkHealthRecorder.shared.recordAttempt(.forecast, at: Date())
-            var snapshot = try await service.fetch(latitude: latitude,
-                                                   longitude: longitude)
-            await LinkHealthRecorder.shared.recordSuccess(.forecast, at: Date())
-            // 设置页「多源管理 › 今日用量」计数（`SourceHealthTracker`，与 `LinkHealthRecorder`
-            // 是**两套账**：后者只管链路成败、不持久化、不计数）。
-            // ⚠️ 只在**取数成功后**自增，失败绝不加（否则数字虚高）。
-            await SourceHealthTracker.shared.recordSuccess(.openMeteoForecast, at: Date())
-            // ── R-3（最高回归风险，改造即必踩）────────────────────────────
-            // 快照 location 的覆盖源 = **选中城市**（selectedCity.locationInfo），
-            // 不是定位结果。若沿用旧行为"用定位结果覆盖"，用户切到"杭州"后
-            // 主屏与小组件 header 仍会显示"当前位置/北京"（静态检查抓不到，
-            // 要等真机 F-B-7/F-B-11 才暴露）。
-            snapshot.location = selectedCity.locationInfo
+            let revision = credentialStore.revision
             let now = Date()
-            let bundle = await resolvePrimaryBundle(openMeteo: snapshot,
-                                                    city: selectedCity,
-                                                    latitude: latitude,
-                                                    longitude: longitude,
-                                                    now: now)
-            // 过期城市结果不得写入 resolvedBundle / 缓存 / 共享载荷：
-            // 所有写入前先校验选中城市，不能等写完后再丢 state。
-            guard directory.selectedID == selectedCity.id else { return }
-            snapshot = bundle.snapshot
+            let bundle = try await resolvePrimaryBundle(city: selectedCity, latitude: latitude,
+                                                        longitude: longitude, now: now)
+            await LinkHealthRecorder.shared.recordSuccess(.forecast, at: Date())
+            guard directory.selectedID == selectedCity.id, revision == credentialStore.revision else { return }
+            var snapshot = bundle.snapshot
             snapshot.location = selectedCity.locationInfo
             resolvedBundle = bundle
 
@@ -545,27 +547,29 @@ final class WeatherViewModel {
 
     // MARK: - 多源主辅路由 + 地貌画像
 
-    /// 以 Open-Meteo 为底座/对照，国内已配置高精度源时融合出统一主快照。
-    /// 所有页面、共享载荷、小组件与实时活动都消费这一份结果。
-    private func resolvePrimaryBundle(openMeteo: WeatherSnapshot,
-                                      city: City,
-                                      latitude: Double,
-                                      longitude: Double,
-                                      now: Date) async -> ResolvedWeatherBundle {
-        let region = RegionalSourcePolicy.region(country: city.country ?? openMeteo.location.country,
-                                                 latitude: latitude,
-                                                 longitude: longitude)
-        let results = await domesticCoordinator.fetchResults(region: region,
-                                                             latitude: latitude,
-                                                             longitude: longitude,
-                                                             now: now,
-                                                             timeZone: selectedTimeZone)
-        let bundle = await router.route(openMeteo: openMeteo,
-                                        region: region,
-                                        results: results,
-                                        preferredOrder: domesticCoordinator.preferredOrder,
-                                        now: now,
-                                        timeZone: selectedTimeZone)
+    /// 首选源能独立形成实况、逐时和逐日快照时不请求 Open-Meteo 预报。
+    func cachedQWeatherCard(latitude: Double, longitude: Double) -> DomesticSourceCoordinator.CardForecast? {
+        guard activePrimarySourceID == .qWeather,
+              let saved = domesticCoordinator.cardForecast,
+              saved.matches(latitude: latitude, longitude: longitude,
+                            revision: credentialStore.revision, now: Date()) else { return nil }
+        return saved
+    }
+
+    private func resolvePrimaryBundle(city: City, latitude: Double, longitude: Double,
+                                      now: Date) async throws -> ResolvedWeatherBundle {
+        let region = RegionalSourcePolicy.region(country: city.country, latitude: latitude, longitude: longitude)
+        let order = domesticCoordinator.preferredOrder
+        let zone = selectedTimeZone
+        let results = await domesticCoordinator.fetchResults(region: region, latitude: latitude,
+                                                             longitude: longitude, now: now, timeZone: zone)
+        let bundle = try await router.primary(location: city.locationInfo, region: region,
+                                              results: results, preferredOrder: order,
+                                              now: now, timeZone: zone) {
+            let global = try await self.service.fetch(latitude: latitude, longitude: longitude)
+            await self.healthTracker.recordSuccess(.openMeteoForecast, at: now)
+            return global
+        }
         // 成功贡献的国内源记录用量（失败由 router 记健康冷却；成功绝不虚增）。
         if bundle.usedSources.contains(.caiyun) {
             await healthTracker.recordSuccess(.caiyun, at: now)
@@ -746,22 +750,13 @@ final class WeatherViewModel {
         do {
             // 诊断：主天气链路上报（与 refresh 路径同一链路；纯追加）。
             await LinkHealthRecorder.shared.recordAttempt(.forecast, at: Date())
-            var snapshot = try await service.fetch(latitude: city.latitude,
-                                                   longitude: city.longitude)
-            await LinkHealthRecorder.shared.recordSuccess(.forecast, at: Date())
-            // 同refresh 路径：主源用量计数（失败不加）。
-            await SourceHealthTracker.shared.recordSuccess(.openMeteoForecast, at: Date())
-            // R-3：覆盖源 = 选中城市（与 refresh 路径同一覆盖点，ARCH-FB §3.2）。
-            snapshot.location = city.locationInfo
+            let revision = credentialStore.revision
             let now = Date()
-            let bundle = await resolvePrimaryBundle(openMeteo: snapshot,
-                                                    city: city,
-                                                    latitude: city.latitude,
-                                                    longitude: city.longitude,
-                                                    now: now)
-            // 同 refresh：选中城市已变化则立即丢弃，绝不覆盖新城的共享缓存/Widget 载荷。
-            guard directory.selectedID == city.id else { return }
-            snapshot = bundle.snapshot
+            let bundle = try await resolvePrimaryBundle(city: city, latitude: city.latitude,
+                                                        longitude: city.longitude, now: now)
+            await LinkHealthRecorder.shared.recordSuccess(.forecast, at: Date())
+            guard directory.selectedID == city.id, revision == credentialStore.revision else { return }
+            var snapshot = bundle.snapshot
             snapshot.location = city.locationInfo
             resolvedBundle = bundle
 

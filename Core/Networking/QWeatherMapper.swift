@@ -140,6 +140,8 @@ enum QWeatherMapper {
                            part: QWeatherDayPart.Part) -> QWeatherDayPart? {
         guard let raw else { return nil }
         let mapped = QWeatherDayPart(
+            forecastStartTime: raw.forecastStartTime?.value, forecastEndTime: raw.forecastEndTime?.value,
+            pressure: mapQuantity(raw.pressure),
             condition: mapCondition(raw.condition),
             temperatureMax: mapQuantity(raw.temperatureMax),
             temperatureMin: mapQuantity(raw.temperatureMin),
@@ -208,11 +210,12 @@ enum QWeatherMapper {
     static func mapPrecipitation(_ raw: QWeatherResponsePrecipitation?) -> QWeatherPrecipitation? {
         guard let raw else { return nil }
         let amount = mapQuantity(raw.amount)
+        let intensity = mapQuantity(raw.intensity)
         // 🔴 概率是 **[0,1]**：越界 → nil（**绝不**当成百分数，见文件头铁律 ①）。
         let probability = unitFraction(raw.probability?.value)
         let type = raw.type?.value
-        guard amount != nil || probability != nil || type != nil else { return nil }
-        return QWeatherPrecipitation(amount: amount, probability: probability, type: type)
+        guard intensity != nil || amount != nil || probability != nil || type != nil else { return nil }
+        return QWeatherPrecipitation(intensity: intensity, amount: amount, probability: probability, type: type)
     }
 
     /// 量纲值映射（**数值非负 + 单位原样**，不换算）。

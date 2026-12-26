@@ -87,7 +87,7 @@ struct QWeatherHourlyCard: View {
             Image(systemName: "clock")
                 .font(.system(size: Theme.FontSize.caption))
                 .foregroundStyle(Theme.accentSecondary)
-            Text(Self.headerTitle)
+            Text(model.hours.isEmpty ? Self.headerTitle : "和风逐时预报（未来 \(model.hours.count) 小时）")
                 .font(.system(size: Theme.FontSize.caption, weight: .semibold))
                 .foregroundStyle(Theme.primaryText)
             Spacer(minLength: 0)
@@ -128,7 +128,7 @@ struct QWeatherHourlyCard: View {
     ///   `EnsembleUncertaintyCard` 同款（已实际编译过，不是编造的用法）。
     private var strip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(alignment: .top, spacing: 10) {
+            LazyHStack(alignment: .top, spacing: 10) {
                 ForEach(model.hours) { hour in
                     column(hour)
                 }
@@ -166,11 +166,17 @@ struct QWeatherHourlyCard: View {
             // 降水概率（**[0,1] → 百分比**）。
             // ⚠️ `0` 是合法读数（实测 `probability = 0`）→ **照实显示 0%**，
             //   只在 `nil`（上游没给）时才显示「暂无」。
-            Text(Self.precipitationText(hour))
-                .font(.system(size: Theme.FontSize.footnote))
-                .foregroundStyle(Theme.secondaryText)
+            Group {
+                Text("降水 \(Self.precipitationText(hour))")
+                Text("湿度 " + (hour.humidityFraction.map { String(format: "%.0f%%", $0 * 100) } ?? "—"))
+                Text("露点 " + (hour.dewPoint?.value.map { String(format: "%.1f°", $0) } ?? "—"))
+                let gust = QWeatherUnits.speed(hour.windGust?.value, hour.windGust?.unit)
+                Text("阵风 " + (gust.map { WeatherDetailFeedView.gustLevel($0) + "级" } ?? "—"))
+            }
+            .font(.system(size: Theme.FontSize.footnote))
+            .foregroundStyle(Theme.secondaryText)
         }
-        .frame(width: 64, alignment: .leading)
+        .frame(width: 84, alignment: .leading)
     }
 
     /// 状态行（**static**：无实例状态依赖，且避免在 ViewBuilder 里展开

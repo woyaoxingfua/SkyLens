@@ -334,4 +334,63 @@ final class PrimarySourceRouterTests: XCTestCase {
                                            timeZone: timeZone)
         XCTAssertEqual(recovered.primarySourceID, .qWeather)
     }
+
+    func testCompleteDomesticForecastAvoidsGlobalRequest() async throws {
+        let (tracker, suite) = try makeTracker()
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let router = PrimarySourceRouter(health: tracker)
+        let fixture = openSnapshot()
+        var local = Calendar(identifier: .gregorian)
+        local.timeZone = timeZone
+        for id in [SourceID.qWeather, .caiyun] {
+            var feed = id == .qWeather ? qWeatherFeed() : caiyunFeed()
+            feed.hourly = fixture.hourly
+            feed.daily = (0..<10).map { index in
+                DailyForecast(date: local.startOfDay(for: now).addingTimeInterval(Double(index) * 86400),
+                              weatherCode: 0, tempMax: 31, tempMin: 21)
+            }
+            let result = await router.primary(location: fixture.location, region: .china,
+                                              results: [.success(feed)], preferredOrder: [id],
+                                              now: now, timeZone: timeZone) {
+                XCTFail("Complete domestic data should bypass the global forecast")
+                return fixture
+            }
+            XCTAssertEqual(result.usedSources, [id])
+            XCTAssertEqual(result.snapshot.daily?.count, 10)
+            XCTAssertEqual(result.snapshot.temperature, feed.realtime?.temperature)
+            XCTAssertEqual(result.fieldSources[.temperature], id)
+            XCTAssertTrue(result.segments.allSatisfy { $0.sourceID == id })
+        }
+    }
+
+    func testPartialWeatherFallsBackAndKeepsDomesticTemperature() async throws {
+        let (tracker, suite) = try makeTracker()
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let router = PrimarySourceRouter(health: tracker)
+        let fixture = openSnapshot()
+        let result = await router.primary(location: fixture.location, region: .china,
+                                          results: [.success(qWeatherFeed())], preferredOrder: [.qWeather],
+                                          now: now, timeZone: timeZone) { fixture }
+        XCTAssertEqual(result.snapshot.temperature, 24)
+        XCTAssertEqual(result.snapshot.hourly, fixture.hourly)
+        XCTAssertTrue(result.usedSources.contains(.openMeteoForecast))
+    }
+
+    func testExplicitGlobalSourceExcludesConfiguredDomesticProviders() {
+        XCTAssertEqual(PrimarySourceRouter.preferredOrder(preference: .openMeteo,
+                                                          caiyunConfigured: true, qWeatherConfigured: true), [])
+    }
+
+    func testQWeatherCurrentMeasurementsAndMinutePrecisionUTC() throws {
+        let raw = #"{"temperature":{"value":24.3,"unit":"°C"},"feelsLike":{"value":"25.0"},"condition":{"code":"103"},"humidity":0.63,"pressure":{"value":1003}}"#
+        let dto = try JSONDecoder().decode(QWeatherCurrentDirectResponse.self, from: Data(raw.utf8))
+        let current = try XCTUnwrap(QWeatherMapper.mapCurrent(dto))
+        XCTAssertEqual(current.temperature, 24.3)
+        XCTAssertEqual(current.apparentTemperature, 25)
+        XCTAssertEqual(current.pressureHPa, 1003)
+        XCTAssertEqual(current.humidityFraction, 0.63)
+        XCTAssertEqual(current.weatherCode, 2)
+        let date = try XCTUnwrap(CaiyunMapper.parseISODate("2026-10-08T15:00Z", fallbackOffset: 28800))
+        XCTAssertEqual(date, ISO8601DateFormatter().date(from: "2026-10-08T15:00:00Z"))
+    }
 }

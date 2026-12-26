@@ -24,4 +24,16 @@ struct QWeatherCurrent: Equatable, Sendable {
     var uvIndex: Double?
     var precipitationMM: Double?
     var isDay: Bool?
+    var dewPoint: Double? = nil
+    var windGusts: Double? = nil
+    var details: QWeatherObservation? = nil
+}
+
+struct QWeatherObservation: Codable, Equatable, Sendable {
+    var validTime: String?
+    var condition: String?
+    var windScale: Double?
+    var precipitationType: String?
+    var intensity: QWeatherQuantity?
+    var attributions: [String]
 }

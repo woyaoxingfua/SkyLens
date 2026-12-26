@@ -12,6 +12,7 @@ struct TerrainSite: Equatable {
     var relief: Double = 0
     var elevation: Double = 0
     var bearing: Double = 0
+    var terrainType: TerrainType? = nil
 }
 
 @MainActor

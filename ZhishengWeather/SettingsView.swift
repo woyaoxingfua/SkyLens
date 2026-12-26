@@ -29,12 +29,26 @@ struct SettingsView: View {
     /// 最近一次取数时刻（主屏透传，AC-A3-9）。
     let lastUpdated: Date?
 
-    /// 主数据源展示名（动态派生，不再写死常量，ARCH §5 L3）。
-    ///
-    /// ⚠️ 这一行**只是名字**，本身不构成署名（CC BY 4.0 要求可点击的出处）。
-    /// 真正的署名在页面底部「数据署名」区，由 `DataAttribution` 统一提供。
+    let currentBundle: ResolvedWeatherBundle?
+
     private var primarySourceDisplayName: String {
-        SourceCatalog.all.first { $0.role == .primary }?.displayName ?? "Open-Meteo"
+        guard let id = currentBundle?.primarySourceID else { return "等待刷新" }
+        return SourceDirectory.descriptor(for: id)?.displayName ?? id.rawValue
+    }
+
+    private var sourcePicker: some View {
+        Picker("主天气源", selection: $preferredDomestic) {
+            ForEach(DomesticSourcePreference.allCases, id: \.self) { preference in
+                let unavailable = (preference == .caiyun && !credentialStore.hasCaiyunToken)
+                    || (preference == .qWeather && !credentialStore.hasCompleteCredentials)
+                Text(preference.displayName + (unavailable ? "（未配置）" : ""))
+                    .tag(preference)
+                    .disabled(unavailable)
+            }
+        }
+        .onChange(of: preferredDomestic) { _, newValue in
+            credentialStore.setPreferredDomesticSource(newValue)
+        }
     }
 
     /// 时间渲染时区（D-4）。默认设备时区；App 侧由 ContentView 透传
@@ -148,6 +162,8 @@ struct SettingsView: View {
     /// 国内首选高精度源偏好。
     @State private var preferredDomestic: DomesticSourcePreference
     /// 冷启动默认进入纯净实景。
+    @AppStorage("zs.weather.stillScene") private var stillScene = false
+    @AppStorage("zs.weather.homeDrift") private var homeDrift = false
     @State private var coldStartPure: Bool
     /// 主屏 7 个可排序/隐藏区块（与 CardVisibilityStore 分区管理）。
     @State private var homeSectionOrder: [HomeSection]
@@ -216,6 +232,7 @@ struct SettingsView: View {
     /// 与 LocationProvider 同款陷阱）。故 default 用 nil，真正创建移到本
     /// init 体内——SettingsView 整体 @MainActor，体内已隔离，合法。
     init(lastUpdated: Date?,
+         currentBundle: ResolvedWeatherBundle? = nil,
          timeZone: TimeZone = .current,
          freshnessWindow: TimeInterval,
          appearance: AppearanceStore,
@@ -225,6 +242,7 @@ struct SettingsView: View {
          diagnostics: AppDiagnosticsStore? = nil,
          credentialStore: SourceCredentialStore? = nil) {
         self.lastUpdated = lastUpdated
+        self.currentBundle = currentBundle
         self.timeZone = timeZone
         self.freshnessWindow = freshnessWindow
         self.appearance = appearance
@@ -320,6 +338,12 @@ struct SettingsView: View {
 
                 TerrainEnginePicker()
                 TerrainStylePicker()
+                NavigationLink("滚动诊断") { ScrollDiagnosticsView() }
+                Toggle("首页轻微光影动效", isOn: $homeDrift)
+                Toggle("纯净模式静态观景", isOn: $stillScene)
+                Text("暂停云层、雨雪动画和重力感应。仍可拖动视角、切换引擎和查看逐时天气。")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.secondaryText)
                 Toggle("冷启动默认进入纯净实景", isOn: $coldStartPure)
                     .onChange(of: coldStartPure) { _, newValue in
                         HomeDisplayPreferences.setColdStartPure(newValue)
@@ -383,8 +407,9 @@ struct SettingsView: View {
 
             // ③ 数据源与凭据
             Section("数据源与凭据") {
+                sourcePicker
                 HStack {
-                    Text("主天气源")
+                    Text("当前生效源")
                     Spacer(minLength: 8)
                     Text(primarySourceDisplayName)
                         .foregroundStyle(Theme.secondaryText)
@@ -399,14 +424,16 @@ struct SettingsView: View {
                             .foregroundStyle(Theme.secondaryText)
                     }
                 }
-                Picker("国内首选高精度源", selection: $preferredDomestic) {
-                    ForEach(DomesticSourcePreference.allCases, id: \.self) { preference in
-                        Text(preference.displayName).tag(preference)
-                    }
+                if let bundle = currentBundle, !bundle.degradedSources.isEmpty {
+                    Text("暂不可用或冷却中：" + bundle.degradedSources.map {
+                        SourceDirectory.descriptor(for: $0)?.displayName ?? $0.rawValue
+                    }.joined(separator: "、"))
+                    .font(.footnote)
+                    .foregroundStyle(Theme.accentSecondary)
                 }
-                .onChange(of: preferredDomestic) { _, newValue in
-                    credentialStore.setPreferredDomesticSource(newValue)
-                }
+                Text("国内自动模式先尝试彩云，再尝试和风。国内源缺少必要数据或不可用时由备用源补充。选择 Open-Meteo 或在境外时使用全球预报。空气质量等服务单独取数。")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.secondaryText)
                 NavigationLink {
                     caiyunCredentialsPage
                 } label: {

@@ -24,6 +24,22 @@ struct AtmosphereUniforms {
     var ridge2: SIMD4<Float> = .zero
 }
 
+/// 管线可跨视图重用，纹理、uniform 和命令缓冲仍由每个视图单独持有。
+final class WeatherPipelineCache {
+    private let lock = NSLock()
+    private var store: [String: MTLRenderPipelineState] = [:]
+
+    func pipeline(_ device: MTLDevice, key: String,
+                  create: () -> MTLRenderPipelineState?) -> MTLRenderPipelineState? {
+        lock.lock()
+        defer { lock.unlock() }
+        if let program = store[key], program.device === device { return program }
+        guard let program = create() else { return nil }
+        store[key] = program
+        return program
+    }
+}
+
 final class AtmosphereRenderer: NSObject, MTKViewDelegate {
 
     private let device: MTLDevice
@@ -37,6 +53,9 @@ final class AtmosphereRenderer: NSObject, MTKViewDelegate {
     private var state: AtmosphereVisualState
     private var startTime: CFTimeInterval = CACurrentMediaTime()
     private var frameIndex: Float = 0
+    private var prepared: AtmosphereUniforms?
+    private let inFlight = DispatchSemaphore(value: 2)
+    private static let programs = WeatherPipelineCache()
 
     /// 只有可见 + 前台才为 true；MTKView 在 Coordinator 中同步暂停。
     var isActive: Bool = true
@@ -45,10 +64,12 @@ final class AtmosphereRenderer: NSObject, MTKViewDelegate {
         self.device = device
         self.state = state
         self.commandQueue = device.makeCommandQueue()
-        self.atmospherePipeline = Self.makePipeline(device: device,
-                                                    fragment: "atmosphereFragment")
-        self.surfacePipeline = Self.makePipeline(device: device,
-                                                 fragment: "surfaceFragment")
+        self.atmospherePipeline = Self.programs.pipeline(device, key: "atmosphere") {
+            Self.makePipeline(device: device, fragment: "atmosphereFragment")
+        }
+        self.surfacePipeline = Self.programs.pipeline(device, key: "surface") {
+            Self.makePipeline(device: device, fragment: "surfaceFragment")
+        }
 
         let samplerDescriptor = MTLSamplerDescriptor()
         samplerDescriptor.minFilter = .linear
@@ -60,8 +81,11 @@ final class AtmosphereRenderer: NSObject, MTKViewDelegate {
         super.init()
     }
 
-    func update(state: AtmosphereVisualState) {
+    func update(state: AtmosphereVisualState) -> Bool {
+        guard state != self.state else { return false }
         self.state = state
+        prepared = nil
+        return true
     }
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
@@ -70,8 +94,11 @@ final class AtmosphereRenderer: NSObject, MTKViewDelegate {
     }
 
     func draw(in view: MTKView) {
-        guard isActive,
-              let commandQueue,
+        // 丢弃 GPU 排队中的冗余帧，防止主线程等待可用 drawable。
+        guard isActive, inFlight.wait(timeout: .now()) == .success else { return }
+        var submitted = false
+        defer { if !submitted { inFlight.signal() } }
+        guard let commandQueue,
               let atmospherePipeline,
               let surfacePipeline,
               let drawable = view.currentDrawable,
@@ -79,18 +106,23 @@ final class AtmosphereRenderer: NSObject, MTKViewDelegate {
         let size = view.drawableSize
         guard size.width >= 1, size.height >= 1 else { return }
 
-        if sceneTexture == nil || sceneTextureSize != size {
+        // 无玻璃折射、无地形合成时，直接绘入屏幕，省掉全屏写入和二次采样。
+        let direct = state.terrainBlendStart <= 0 && state.rainIntensity <= 0.04 && !state.thunderstorm
+        if direct {
+            sceneTexture = nil
+        } else if sceneTexture == nil || sceneTextureSize != size {
             sceneTexture = makeSceneTexture(size: size)
             sceneTextureSize = size
         }
-        guard let sceneTexture else { return }
+        guard direct || sceneTexture != nil else { return }
 
-        let elapsed = Float(CACurrentMediaTime() - startTime)
+        let elapsed = view.enableSetNeedsDisplay ? 0 : Float(CACurrentMediaTime() - startTime)
         frameIndex += 1
-        let uniforms = Self.uniforms(state: state,
-                                     size: size,
-                                     elapsed: elapsed,
-                                     frame: frameIndex)
+        if prepared == nil {
+            prepared = Self.uniforms(state: state, size: size, elapsed: elapsed, frame: frameIndex)
+        }
+        guard var uniforms = prepared else { return }
+        uniforms.viewportTime = SIMD4(Float(size.width), Float(size.height), elapsed, frameIndex)
 
         guard let commandBuffer = commandQueue.makeCommandBuffer() else { return }
 
@@ -100,7 +132,7 @@ final class AtmosphereRenderer: NSObject, MTKViewDelegate {
         scenePass.colorAttachments[0].loadAction = .clear
         scenePass.colorAttachments[0].storeAction = .store
         scenePass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
-        if let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: scenePass) {
+        if let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: direct ? renderPass : scenePass) {
             var uniformsCopy = uniforms
             encoder.setRenderPipelineState(atmospherePipeline)
             encoder.setFragmentBytes(&uniformsCopy,
@@ -111,7 +143,7 @@ final class AtmosphereRenderer: NSObject, MTKViewDelegate {
         }
 
         // Pass 2：玻璃水珠折射（采样 Pass 1）
-        if let drawableEncoder = commandBuffer.makeRenderCommandEncoder(descriptor: renderPass) {
+        if !direct, let drawableEncoder = commandBuffer.makeRenderCommandEncoder(descriptor: renderPass) {
             var uniformsCopy = uniforms
             drawableEncoder.setRenderPipelineState(surfacePipeline)
             drawableEncoder.setFragmentBytes(&uniformsCopy,
@@ -125,6 +157,8 @@ final class AtmosphereRenderer: NSObject, MTKViewDelegate {
             drawableEncoder.endEncoding()
         }
 
+        commandBuffer.addCompletedHandler { [inFlight] _ in inFlight.signal() }
+        submitted = true
         commandBuffer.present(drawable)
         commandBuffer.commit()
     }
@@ -141,7 +175,7 @@ final class AtmosphereRenderer: NSObject, MTKViewDelegate {
 
     private static func makePipeline(device: MTLDevice,
                                      fragment: String) -> MTLRenderPipelineState? {
-        guard let library = try? device.makeDefaultLibrary() else {
+        guard let library = device.makeDefaultLibrary() else {
             print("[Atmosphere] 无法加载默认 Metal 库")
             return nil
         }

@@ -97,13 +97,8 @@ enum QWeatherEndpoint {
     /// 默认逐日天数（官方文档：`days` 默认 7）。
     static let defaultDays = 7
 
-    /// 🔴 `days` 的合法区间（官方文档：**1–10**，默认 7）。
-    ///
-    /// ⚠️ 显式钉住上下界的原因（与 `FloodEndpoint.forecastDays` 同款纪律）：
-    /// 一是官方文档明确写了 1–10；二是越界极可能被服务端判非法。
-    /// → `url(...)` 对越界值**返回 nil**（收敛为 `badURL`），
-    ///   **绝不**静默改成 7 或 10（那会让用户以为自己看的是 7 天）。
-    static let daysRange = 1...10
+    /// https://dev.qweather.com/docs/api/weather/weather-daily-forecast/
+    static let daysRange = 1...30
 
     /// 默认逐时小时数（**24**）。
     ///
@@ -147,7 +142,7 @@ enum QWeatherEndpoint {
     ///     ⚠️ **必须由调用方注入** —— 它因账号而异，本仓库无账号故无从得知。
     ///   - latitude: 纬度（WGS84）。
     ///   - longitude: 经度（WGS84）。
-    ///   - days: 逐日天数，**必须落在 `1...10`**（越界 → nil）。
+    ///   - days: 逐日天数，**必须落在 `1...30`**（越界 → nil）。
     ///   - language: 语言代码（`zh` / `en` 等）；nil → 不下发该参数（用服务端默认）。
     /// - Returns: 拼装好的 URL；Host 非法 / 天数越界 / 坐标非法 → `nil`。
     static func dailyURL(apiHost: String,

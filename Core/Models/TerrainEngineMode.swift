@@ -24,7 +24,7 @@ enum TerrainEngineMode: String, CaseIterable, Codable, Equatable, Sendable {
     case c = "C"
 
     /// 缺测 / 非法存储值时的确定性回退档位。
-    static let fallback: TerrainEngineMode = .a
+    static let fallback: TerrainEngineMode = .b
 }
 
 /// 地景引擎档位持久化（App 本地标准 UserDefaults，不入共享容器）。

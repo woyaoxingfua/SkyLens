@@ -136,6 +136,7 @@ struct QWeatherWind: Codable, Equatable, Sendable {
 struct QWeatherPrecipitation: Codable, Equatable, Sendable {
 
     /// 降水量（量纲值，官方示例单位 `"mm"`）。
+    var intensity: QWeatherQuantity? = nil
     var amount: QWeatherQuantity?
 
     /// 降水概率（**[0, 1]** —— 🔴 不是百分数！渲染须 ×100）。
@@ -154,6 +155,9 @@ struct QWeatherPrecipitation: Codable, Equatable, Sendable {
 /// 本轮**未见** `nighttime` 的完整字段清单 → 故**逐字段可选**，
 /// 靠 DTO 层的弱类型兜底抗住两侧字段集不一致。
 struct QWeatherDayPart: Codable, Equatable, Sendable {
+    var forecastStartTime: String? = nil
+    var forecastEndTime: String? = nil
+    var pressure: QWeatherQuantity? = nil
 
     /// 该分块的天气现象。
     var condition: QWeatherCondition?

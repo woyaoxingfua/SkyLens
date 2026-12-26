@@ -155,12 +155,21 @@ final class Phase1AtmosphereTests: XCTestCase {
         XCTAssertEqual(state.horizonRidge.count, 12)
     }
 
+    func testHomePullReleaseAndCancellation() {
+        XCTAssertEqual(HomeDisplayPreferences.stage(69), 0)
+        XCTAssertEqual(HomeDisplayPreferences.stage(70), 1)
+        XCTAssertEqual(HomeDisplayPreferences.stage(141), 1)
+        XCTAssertEqual(HomeDisplayPreferences.stage(142), 2)
+        XCTAssertEqual(HomeDisplayPreferences.distance(CGSize(width: 160, height: 150)), 0)
+        XCTAssertEqual(HomeDisplayPreferences.distance(CGSize(width: 0, height: -150)), 0)
+    }
+
     // MARK: - Terrain engine contract
 
     func testTerrainEngineModeHasThreeStablePersistedCases() throws {
         XCTAssertEqual(TerrainEngineMode.allCases, [.a, .b, .c])
         XCTAssertEqual(TerrainEngineMode.allCases.map(\.rawValue), ["A", "B", "C"])
-        XCTAssertEqual(TerrainEngineMode.fallback, .a)
+        XCTAssertEqual(TerrainEngineMode.fallback, .b)
         for mode in TerrainEngineMode.allCases {
             let encoded = try JSONEncoder().encode(mode)
             XCTAssertEqual(try JSONDecoder().decode(TerrainEngineMode.self, from: encoded), mode)
@@ -173,7 +182,7 @@ final class Phase1AtmosphereTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
 
         let preference = TerrainEngineModePreference(defaults: defaults)
-        XCTAssertEqual(preference.mode(), .a)
+        XCTAssertEqual(preference.mode(), .b)
 
         for mode in TerrainEngineMode.allCases {
             preference.setMode(mode)
@@ -183,9 +192,9 @@ final class Phase1AtmosphereTests: XCTestCase {
 
         XCTAssertEqual(TerrainEngineModePreference.normalized(" b "), .b)
         defaults.set("not-an-engine", forKey: TerrainEngineModePreference.key)
-        XCTAssertEqual(TerrainEngineModePreference(defaults: defaults).mode(), .a)
+        XCTAssertEqual(TerrainEngineModePreference(defaults: defaults).mode(), .b)
         defaults.removeObject(forKey: TerrainEngineModePreference.key)
-        XCTAssertEqual(TerrainEngineModePreference(defaults: defaults).mode(), .a)
+        XCTAssertEqual(TerrainEngineModePreference(defaults: defaults).mode(), .b)
     }
 
     // MARK: - Render gate / preview args

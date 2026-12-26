@@ -55,6 +55,10 @@ struct HourlyPoint: Codable, Equatable, Identifiable, Sendable {
     /// P2 · AC-B17c：该小时**零度层高度**（**米**）——该海拔高度处气温为 0℃，
     /// 即雨/雪分界高度。可选，nil 语义同 `precipitation`。⚠️ 不是海拔、不是地面前 0℃ 高度。
     var freezingLevelHeight: Double? = nil
+    var humidity: Int? = nil
+    var dewPoint: Double? = nil
+    var cloudCover: Double? = nil
+    var pressureMSL: Double? = nil
 
     /// 以时刻作为稳定标识（同一小时内唯一）。
     var id: Date { time }

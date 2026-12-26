@@ -173,6 +173,13 @@ final class QWeatherCardModel {
     /// ⚠️ 为什么错误在这里被 catch 而不是往外抛：两条链路并发时，
     ///   若让错误外抛，`async let` 会在第一个抛出的地方中断，
     ///   **另一条已完成的结果会被丢弃** —— 那就是「逐时成功但整卡显示取不到」。
+    func use(_ saved: DomesticSourceCoordinator.CardForecast) {
+        forecast = saved.daily
+        hourlyForecast = saved.hourly
+        state = saved.daily.isEffectivelyEmpty ? .noData : .available
+        hourlyState = saved.hourly.isEffectivelyEmpty ? .noData : .available
+    }
+
     private func loadDaily(latitude: Double, longitude: Double, days: Int) async {
         if let reason = await health.exclusionReason(for: .qWeather, now: Date()) {
             forecast = nil

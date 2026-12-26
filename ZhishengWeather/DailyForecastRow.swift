@@ -113,8 +113,7 @@ struct DailyForecastRow: View {
         let upper = min(max((day.tempMax - weekMin) / span, 0), 1)
         let barWidth: CGFloat = 44
         let segmentWidth = max(6, barWidth * CGFloat(upper - lower))
-        return GeometryReader { _ in
-            ZStack(alignment: .leading) {
+        return ZStack(alignment: .leading) {
                 Capsule(style: .continuous)
                     .fill(Theme.divider.opacity(0.55))
                 Capsule(style: .continuous)
@@ -129,7 +128,6 @@ struct DailyForecastRow: View {
                     )
                     .frame(width: segmentWidth)
                     .offset(x: min(barWidth * CGFloat(lower), barWidth - segmentWidth))
-            }
         }
         .frame(width: barWidth, height: 6)
         .accessibilityHidden(true)

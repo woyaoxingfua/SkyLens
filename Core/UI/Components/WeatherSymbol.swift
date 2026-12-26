@@ -37,7 +37,7 @@ struct WeatherSymbol: View {
             base
                 .symbolRenderingMode(.palette)
                 .foregroundStyle(layers.primary, layers.secondary, layers.tertiary)
-                .shadow(color: layers.glowColor.opacity(layers.glowOpacity),
+                .shadow(color: size < 28 ? .clear : layers.glowColor.opacity(layers.glowOpacity),
                         radius: max(2, size * 0.14),
                         x: 0,
                         y: max(1, size * 0.05))

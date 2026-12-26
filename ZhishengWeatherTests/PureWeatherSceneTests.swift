@@ -147,4 +147,58 @@ final class PureWeatherSceneTests: XCTestCase {
         XCTAssertNil(after.temperature)
         XCTAssertNil(after.weatherCode)
     }
+
+    func testSceneStartsWithObservationEvenWhenForecastDisagreesOrStartsLater() throws {
+        let now = try localDate(2026, 1, 1, 10)
+        for delay in [0.0, 3600.0] {
+            let point = HourlyPoint(time: now.addingTimeInterval(delay), temperature: 26,
+                                    weatherCode: 95, windSpeed: 14)
+            let real = makeSnapshot(fetchedAt: now, hourly: [point])
+            let sample = PureWeatherSceneView.sample(snapshot: real, at: now, isDay: true)
+            XCTAssertEqual(sample.temperature, real.temperature)
+            XCTAssertEqual(sample.weatherCode, real.weatherCode)
+            XCTAssertEqual(sample.windSpeed, real.windSpeed)
+        }
+    }
+
+    func testTimelineChangesWeatherAlongWithTemperature() throws {
+        let now = try localDate(2026, 1, 1, 10)
+        let next = now.addingTimeInterval(3600)
+        let point = HourlyPoint(time: next, temperature: 5, weatherCode: 95, windSpeed: 12,
+                                windDirection: 260, visibility: 1200)
+        var observation = makeSnapshot(fetchedAt: now, hourly: [point])
+        observation.cloudCover = 0
+        let hour = PureWeatherSceneView.sample(snapshot: observation, at: next, isDay: true)
+        let state = PureWeatherSceneView.sceneState(snapshot: observation, sample: hour, date: next,
+                                                     timeZone: timeZone, aqi: 87, terrain: nil)
+        XCTAssertTrue(state.thunderstorm)
+        XCTAssertGreaterThan(state.cloudCover, 0.6)
+        XCTAssertEqual(state.windSpeed, 12)
+        XCTAssertEqual(state.visibilityMeters, 1200)
+        XCTAssertNil(state.aqi)
+    }
+
+    func testMissingFutureNeverRepeatsCurrentStorm() throws {
+        let now = try localDate(2026, 1, 1, 10)
+        let future = now.addingTimeInterval(7200)
+        var storm = makeSnapshot(fetchedAt: now)
+        storm.weatherCode = 95
+        let missing = PureWeatherSceneView.sample(snapshot: storm, at: future, isDay: true)
+        let state = PureWeatherSceneView.sceneState(snapshot: storm, sample: missing, date: future,
+                                                     timeZone: timeZone, aqi: 50, terrain: nil)
+        XCTAssertNil(missing.weatherCode)
+        XCTAssertFalse(state.thunderstorm)
+        XCTAssertEqual(state.rainIntensity, 0)
+    }
+
+    func testSceneRatePrioritizesMotionAndHonorsPowerLimits() {
+        XCTAssertEqual(SceneCadence.fps(limited: false, active: false), 15)
+        XCTAssertEqual(SceneCadence.fps(limited: false, active: true), 30)
+        XCTAssertEqual(SceneCadence.fps(limited: true, active: false), 10)
+        XCTAssertEqual(SceneCadence.fps(limited: true, active: true), 20)
+        XCTAssertFalse(SceneCadence.needsMotion(AtmosphereVisualState()))
+        XCTAssertTrue(SceneCadence.needsMotion(AtmosphereVisualState(rainIntensity: 0.5)))
+        XCTAssertTrue(SceneCadence.needsMotion(AtmosphereVisualState(snowIntensity: 0.5)))
+        XCTAssertTrue(SceneCadence.needsMotion(AtmosphereVisualState(thunderstorm: true)))
+    }
 }

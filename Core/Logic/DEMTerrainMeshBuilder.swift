@@ -246,13 +246,15 @@ enum DEMTerrainMeshBuilder {
 
         let horizDist = distance * cos(elevAngleRad)
         let eyeX = Float(horizDist * sin(yawRad))
-        let eyeY = Float(distance * sin(elevAngleRad) + 0.18 + mountainFactor * 0.10)
-        let eyeZ = Float(horizDist * cos(yawRad) + 0.18)
+        // 高差较大时，视点保持在最高顶点上方，避免环绕到背面时穿山。
+        let crest = Swift.min(0.76, safeRelief / 1650.0)
+        let eyeY = Float(distance * sin(elevAngleRad) + Swift.max(0.15, crest + 0.045))
+        let eyeZ = Float(horizDist * cos(yawRad))
 
         // 略微抬高目标视点，使远山轮廓自然衔接视平线与天穹。
-        let targetY = Float(0.14 + mountainFactor * 0.14)
+        let targetY = Float(0.06 + mountainFactor * 0.22)
         let eye = SIMD3<Float>(eyeX, eyeY, eyeZ)
-        let target = SIMD3<Float>(0, targetY, -0.42)
+        let target = SIMD3<Float>(0, targetY, 0)
 
         return DEMCameraParameters(
             eye: eye,

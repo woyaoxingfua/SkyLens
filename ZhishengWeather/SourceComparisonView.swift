@@ -13,6 +13,7 @@ struct SourceComparisonView: View {
     let snapshot: WeatherSnapshot
     let bundle: ResolvedWeatherBundle?
     var timeZone: TimeZone = .current
+    var reference: FieldPatch? = nil
     @Environment(\.colorScheme) private var colorScheme
 
     private var backdrop: some View {
@@ -56,7 +57,7 @@ struct SourceComparisonView: View {
 
     private func overviewCard(_ bundle: ResolvedWeatherBundle) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(bundle.isDomesticFusionActive ? "国内高精度主辅融合" : "Open-Meteo 单主源")
+            Text(bundle.usedSources.count > 1 ? "多源融合" : "单一预报源")
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(Theme.primaryText)
             Text("主源：\(sourceName(bundle.primarySourceID))")
@@ -105,7 +106,7 @@ struct SourceComparisonView: View {
                 .foregroundStyle(Theme.primaryText)
             let orderedKeys: [WeatherFieldKey] = [
                 .temperature, .apparentTemperature, .humidity, .weatherCode,
-                .windSpeed, .windDirection, .visibility, .pressure,
+                .windSpeed, .windDirection, .windGust, .visibility, .dewPoint, .pressure,
                 .precipitation, .precipitationProbability, .uvIndex, .cloudCover
             ]
             ForEach(orderedKeys, id: \.self) { key in
@@ -114,7 +115,8 @@ struct SourceComparisonView: View {
                         .font(.system(size: 12))
                         .foregroundStyle(Theme.secondaryText)
                     Spacer(minLength: 8)
-                    Text(sourceName(bundle.fieldSources[key] ?? .openMeteoForecast))
+                    let referenceName = reference?.number(key) != nil ? "Open-Meteo · 补充" : "暂无"
+                    Text(bundle.fieldSources[key].map(sourceName) ?? referenceName)
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(Theme.primaryText)
                     if bundle.domesticSourceID != nil,

@@ -23,6 +23,8 @@ struct WeatherDetailFeedView: View {
     let floodModel: FloodCardModel
     let earthquakeModel: EarthquakeCardModel
     let qWeatherModel: QWeatherCardModel
+    let referenceRequest: ReferenceRequest?
+    let reference: ReferenceReadings?
     @Binding var selectedMode: WeatherViewMode
     var footerText: String
     var footerHighlighted: Bool
@@ -105,7 +107,7 @@ struct WeatherDetailFeedView: View {
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(Theme.accent)
                         .frame(width: 36, height: 36)
-                        .background(.ultraThinMaterial, in: Circle())
+                        .background(Theme.surface.opacity(0.78), in: Circle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("进入纯净实景天气")
@@ -115,7 +117,7 @@ struct WeatherDetailFeedView: View {
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(Theme.primaryText.opacity(0.86))
                         .frame(width: 36, height: 36)
-                        .background(.ultraThinMaterial, in: Circle())
+                        .background(Theme.surface.opacity(0.78), in: Circle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("设置")
@@ -127,7 +129,7 @@ struct WeatherDetailFeedView: View {
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(Theme.primaryText.opacity(0.86))
                         .frame(width: 36, height: 36)
-                        .background(.ultraThinMaterial, in: Circle())
+                        .background(Theme.surface.opacity(0.78), in: Circle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("刷新")
@@ -170,7 +172,7 @@ struct WeatherDetailFeedView: View {
             NavigationLink {
                 SourceComparisonView(snapshot: snapshot,
                                      bundle: viewModel.resolvedBundle,
-                                     timeZone: viewModel.selectedTimeZone)
+                                     timeZone: viewModel.selectedTimeZone, reference: reference?.patch)
             } label: {
                 HStack(spacing: 10) {
                     Image(systemName: "arrow.left.arrow.right.circle.fill")
@@ -234,6 +236,7 @@ struct WeatherDetailFeedView: View {
     private var heroSection: some View {
         VStack(spacing: 9) {
             Text(Self.heroTemperatureText(snapshot.temperature))
+                .accessibilityIdentifier("home.temperature")
                 .font(.system(size: 94, weight: .thin))
                 .foregroundStyle(Theme.primaryText)
                 .monospacedDigit()
@@ -244,7 +247,7 @@ struct WeatherDetailFeedView: View {
                 WeatherSymbol(code: snapshot.weatherCode,
                               isDay: snapshot.isDay,
                               size: 34)
-                Text(WMOCodeMapper.description(for: snapshot.weatherCode))
+                Text(snapshot.qWeatherObservation?.condition ?? WMOCodeMapper.description(for: snapshot.weatherCode))
                     .font(.system(size: 21, weight: .medium))
                     .foregroundStyle(Theme.primaryText)
             }
@@ -265,7 +268,7 @@ struct WeatherDetailFeedView: View {
                     .foregroundStyle(Theme.primaryText.opacity(0.88))
                     .padding(.horizontal, 13)
                     .padding(.vertical, 6)
-                    .background(.ultraThinMaterial, in: Capsule(style: .continuous))
+                    .background(Theme.surface.opacity(0.78), in: Capsule(style: .continuous))
             }
         }
         .frame(maxWidth: .infinity)
@@ -308,13 +311,22 @@ struct WeatherDetailFeedView: View {
 
     private var hourlySection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            sectionHeader("未来 24 小时", symbol: "clock")
-            HourlyStrip(points: snapshot.hourly,
+            sectionHeader(snapshot.hourly.count >= 24 ? "未来 24 小时" : "逐小时预报", symbol: "clock")
+            HourlyStrip(points: Array(snapshot.hourly.prefix(24)),
                         timeZone: viewModel.selectedTimeZone,
                         sunrise: snapshot.sunrise,
                         sunset: snapshot.sunset)
-            HourlyPrecipitationChart(points: snapshot.hourly,
+            HourlyPrecipitationChart(points: Array(snapshot.hourly.prefix(24)),
                                      timeZone: viewModel.selectedTimeZone)
+            if !snapshot.hourly.isEmpty {
+                NavigationLink {
+                    HourlyReadings(points: snapshot.hourly, timeZone: viewModel.selectedTimeZone)
+                } label: {
+                    Label("查看全部 \(snapshot.hourly.count) 小时指标", systemImage: "list.bullet.rectangle")
+                        .font(.subheadline.weight(.medium))
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                }
+            }
         }
         .weatherGlassCard(cornerRadius: 20, padding: 14)
     }
@@ -323,52 +335,114 @@ struct WeatherDetailFeedView: View {
         VStack(alignment: .leading, spacing: 12) {
             sectionHeader("实况指标", symbol: "gauge.with.dots.needle.33percent")
             metricsGrid
+            if let detail = snapshot.qWeatherObservation {
+                ObservationSummary(detail: detail, snapshot: snapshot, timeZone: viewModel.selectedTimeZone)
+            }
             fallbackSourceNote
             fallbackCrossCheck
-            HourlyWindChart(points: snapshot.hourly,
+            HourlyWindChart(points: Array(snapshot.hourly.prefix(24)),
                             timeZone: viewModel.selectedTimeZone)
         }
     }
 
     private var metricsGrid: some View {
-        LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)],
-                  spacing: 12) {
-            MetricCell(icon: "wind",
-                       value: Self.windMetricText(speed: snapshot.windSpeed,
-                                                  degrees: snapshot.windDirection),
-                       caption: "风速")
-            MetricCell(icon: "humidity.fill",
-                       value: Self.humidityMetricText(snapshot.humidity),
-                       caption: "湿度")
-            MetricCell(icon: "barometer", value: Self.pressureText(snapshot.pressureMSL), caption: "气压")
-            MetricCell(icon: "eye", value: Self.visibilityText(snapshot.visibility), caption: "能见度")
-            MetricCell(icon: "thermometer.medium", value: Self.dewPointText(snapshot.dewPoint), caption: "露点")
-            MetricCell(icon: "cloud.fill", value: Self.cloudCoverText(snapshot.cloudCover), caption: "云量")
-            MetricCell(icon: "wind", value: Self.windGustText(snapshot.windGusts), caption: "阵风")
-            if let elevation = snapshot.elevation, elevation.isFinite {
-                MetricCell(icon: "mountain.2.fill",
-                           value: "\(Int(elevation.rounded())) m",
-                           caption: "本地海拔")
-            } else if let terrain = viewModel.terrainProfile {
-                MetricCell(icon: "mountain.2.fill", value: terrain.tagText, caption: "地貌")
-            } else {
-                MetricCell(icon: "mountain.2.fill", value: "--", caption: "海拔")
+        let snapshot = ReferenceReadings.supplement(self.snapshot, from: reference?.patch).0
+        return Grid(horizontalSpacing: 12, verticalSpacing: 12) {
+            GridRow {
+                MetricCell(icon: "wind",
+                           value: Self.windMetricText(speed: snapshot.windSpeed,
+                                                      degrees: snapshot.windDirection),
+                           caption: "风速")
+                MetricCell(icon: "humidity.fill",
+                           value: Self.humidityMetricText(snapshot.humidity),
+                           caption: "湿度")
+            }
+            GridRow {
+                MetricCell(icon: "barometer", value: Self.pressureText(snapshot.pressureMSL), caption: "气压")
+                MetricCell(icon: "eye", value: Self.visibilityText(snapshot.visibility), caption: "能见度")
+            }
+            GridRow {
+                MetricCell(icon: "thermometer.medium", value: Self.dewPointText(snapshot.dewPoint), caption: "露点")
+                MetricCell(icon: "cloud.fill", value: Self.cloudCoverText(snapshot.cloudCover), caption: "云量")
+            }
+            GridRow {
+                MetricCell(icon: "wind", value: Self.windGustText(snapshot.windGusts), caption: "阵风")
+                if let elevation = snapshot.elevation, elevation.isFinite {
+                    MetricCell(icon: "mountain.2.fill",
+                               value: "\(Int(elevation.rounded())) m",
+                               caption: "本地海拔")
+                } else if let terrain = viewModel.terrainProfile {
+                    MetricCell(icon: "mountain.2.fill", value: terrain.tagText, caption: "地貌")
+                } else {
+                    MetricCell(icon: "mountain.2.fill", value: "--", caption: "海拔")
+                }
             }
         }
     }
 
     @ViewBuilder
     private var fallbackSourceNote: some View {
-        FallbackSourceNote(snapshot: snapshot,
-                           overlay: attributionCoordinator.solarOverlay,
-                           provenance: attributionCoordinator.solarProvenance)
+        if let request = referenceRequest {
+            let supplements = ReferenceReadings.supplement(snapshot, from: reference?.patch).1
+            VStack(alignment: .leading, spacing: 3) {
+                Text("主源 \(Self.sourceName(request.primary)) · 备用 Open-Meteo")
+                if !supplements.isEmpty {
+                    Text("Open-Meteo 补充了\(supplements.joined(separator: "、"))")
+                }
+                if let failure = reference?.failure {
+                    Text("Open-Meteo 对照失败 · \(failure)")
+                } else if reference == nil {
+                    Text("正在获取备用实况…")
+                } else if let patch = reference?.patch {
+                    Text("对照时刻 \(timeText(patch.capturedAt))")
+                }
+            }
+            .font(.system(size: Theme.FontSize.footnote))
+            .foregroundStyle(Theme.secondaryText)
+        } else if viewModel.activePrimarySourceID == .openMeteoForecast {
+            FallbackSourceNote(snapshot: snapshot,
+                               overlay: attributionCoordinator.solarOverlay,
+                               provenance: attributionCoordinator.solarProvenance)
+        }
     }
 
     @ViewBuilder
     private var fallbackCrossCheck: some View {
-        FallbackCrossCheck(snapshot: snapshot,
-                           overlay: attributionCoordinator.solarOverlay,
-                           provenance: attributionCoordinator.solarProvenance)
+        if referenceRequest != nil {
+            if let patch = reference?.patch, selectedMode == .multiSource {
+                let fields: [WeatherFieldKey] = [.temperature, .humidity, .windSpeed, .windDirection,
+                                                 .windGust, .dewPoint, .visibility, .pressure, .cloudCover]
+                HStack {
+                    Text("指标")
+                    Spacer()
+                    Text(Self.sourceName(viewModel.activePrimarySourceID))
+                    Text("Open-Meteo").frame(minWidth: 98, alignment: .trailing)
+                }
+                .font(.caption.bold())
+                ForEach(fields, id: \.self) { key in
+                    if let number = patch.number(key),
+                       let text = FallbackSourceNote.displayText(field: key, value: number) {
+                        HStack {
+                            Text(FallbackSourceNote.fieldLabel(key))
+                            Spacer()
+                            if let value = ReferenceReadings.primaryNumber(key, snapshot: snapshot),
+                               viewModel.resolvedBundle?.fieldSources[key] != .openMeteoForecast,
+                               let primary = FallbackSourceNote.displayText(field: key, value: value) {
+                                Text(primary)
+                            } else { Text("—") }
+                            Text(text).frame(minWidth: 98, alignment: .trailing)
+                        }
+                        .font(.caption.monospacedDigit())
+                    }
+                }
+            }
+        } else if viewModel.activePrimarySourceID == .openMeteoForecast, let overlay = attributionCoordinator.solarOverlay {
+            FallbackCrossCheck(snapshot: snapshot, overlay: overlay,
+                               provenance: attributionCoordinator.solarProvenance)
+        } else if selectedMode == .multiSource {
+            Text("暂无其他来源的实况可对照。")
+                .font(.footnote).foregroundStyle(Theme.secondaryText)
+        }
     }
 
     private var moonSection: some View {
@@ -452,14 +526,14 @@ struct WeatherDetailFeedView: View {
             NavigationLink {
                 SourceComparisonView(snapshot: snapshot,
                                      bundle: bundle,
-                                     timeZone: viewModel.selectedTimeZone)
+                                     timeZone: viewModel.selectedTimeZone, reference: reference?.patch)
             } label: {
                 HStack(spacing: 10) {
                     Image(systemName: "square.stack.3d.up.fill")
                         .foregroundStyle(Theme.accent)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(bundle.isDomesticFusionActive
-                             ? "国内高精度主辅融合已生效"
+                             ? "国内高精度主源已生效"
                              : "当前由 Open-Meteo 承担主源")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(Theme.primaryText)
@@ -477,7 +551,7 @@ struct WeatherDetailFeedView: View {
             .buttonStyle(.plain)
         }
 
-        if !credentialStore.hasCompleteCredentials && !credentialStore.hasCaiyunToken {
+        if referenceRequest == nil && !credentialStore.hasCompleteCredentials && !credentialStore.hasCaiyunToken {
             NavigationLink(value: CityRoute.settings) {
                 HStack(spacing: 12) {
                     Image(systemName: "key.fill")
@@ -500,15 +574,6 @@ struct WeatherDetailFeedView: View {
             .buttonStyle(.plain)
         }
 
-        if !CardVisibilityStore.isHidden(.qWeather) {
-            QWeatherCard(model: qWeatherModel,
-                         timeZone: viewModel.selectedTimeZone,
-                         openMeteoDaily: snapshot.daily,
-                         country: viewModel.directory.selectedCity?.country,
-                         latitude: snapshot.location.latitude,
-                         longitude: snapshot.location.longitude)
-        }
-
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 sectionHeader("实况多源交叉对照", symbol: "arrow.left.arrow.right")
@@ -516,8 +581,8 @@ struct WeatherDetailFeedView: View {
                 InfoPopoverButton(
                     title: "多源对照与融合口径",
                     message: "不同数值模式独立测算，主源有值时绝不被备源覆盖或取平均。"
-                        + "国内已配置彩云/和风时：实况核心、短时降水、逐时/近期逐日由国内高精度源为主；"
-                        + "逐日第 8–15 天、集合概率、海拔地形、潮汐/河道/地震与历史档案由 Open-Meteo / USGS / NMC 承担。"
+                        + "主天气源可在设置中选择。实况、逐时和逐日齐全时直接使用国内主源。"
+                        + "集合概率、海拔地形、潮汐/河道/地震与历史档案由 Open-Meteo / USGS / NMC 承担。"
                         + "401/403/429 或连续失败会自动冷却退场并无感回落 Open-Meteo。"
                 )
             }
@@ -526,6 +591,15 @@ struct WeatherDetailFeedView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .weatherGlassCard(cornerRadius: 18, padding: 14)
+
+        if !CardVisibilityStore.isHidden(.qWeather) {
+            QWeatherCard(model: qWeatherModel,
+                         timeZone: viewModel.selectedTimeZone,
+                         openMeteoDaily: viewModel.resolvedBundle?.primarySourceID == .openMeteoForecast ? snapshot.daily : nil,
+                         country: viewModel.directory.selectedCity?.country,
+                         latitude: viewModel.resolvedCoordinateForRadar.latitude,
+                         longitude: viewModel.resolvedCoordinateForRadar.longitude)
+        }
 
         if let forecast = viewModel.displayedEnsemble,
            let evidence = EnsembleProbabilityEngine.evidence(for: forecast) {
@@ -577,10 +651,6 @@ struct WeatherDetailFeedView: View {
             }
             if !CardVisibilityStore.isHidden(.typhoon) {
                 TyphoonCard(model: typhoonModel, currentYear: Date().currentYearValue)
-                    .task {
-                        guard case .idle = typhoonModel.state else { return }
-                        await typhoonModel.load(year: nil)
-                    }
             }
         }
     }
@@ -649,10 +719,11 @@ struct WeatherDetailFeedView: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(Self.heroTemperatureText(snapshot.temperature))
+                        .accessibilityIdentifier("home.temperature")
                         .font(.system(size: 20, weight: .bold))
                         .monospacedDigit()
                         .foregroundStyle(Theme.primaryText)
-                    Text(WMOCodeMapper.description(for: snapshot.weatherCode))
+                    Text(snapshot.qWeatherObservation?.condition ?? WMOCodeMapper.description(for: snapshot.weatherCode))
                         .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(Theme.primaryText)
                 }
@@ -738,7 +809,7 @@ struct WeatherDetailFeedView: View {
             return "主源 \(name) 局部字段由备源补齐；数据经多源逐字段融合，不做平均。"
         }
         if primarySourceID == .caiyun || primarySourceID == .qWeather {
-            return "主源 \(name)（国内高精度）+ Open-Meteo 对照补全；逐字段来源可在多源对照查看。"
+            return "主源 \(name)（国内高精度），逐字段来源可在多源对照查看。"
         }
         return "数据来自 \(name)"
     }
@@ -766,7 +837,8 @@ struct WeatherDetailFeedView: View {
 
     static func visibilityText(_ meters: Double?) -> String {
         guard let meters, meters.isFinite else { return "--" }
-        if meters >= 1000 { return String(format: "%.1f km", meters / 1000) }
+        guard meters >= 0, meters <= 500_000 else { return "--" }
+        if meters >= 1000 { return String(format: "%.2f km", meters / 1000) }
         return String(format: "%.0f m", meters)
     }
 
@@ -781,15 +853,24 @@ struct WeatherDetailFeedView: View {
     }
 
     static func windGustText(_ ms: Double?) -> String {
-        guard let ms, ms.isFinite else { return "--" }
+        guard let ms, ms.isFinite, ms >= 0 else { return "--" }
+        let level = gustLevel(ms)
         let value = UnitPreference.displayWindSpeed(ms: ms)
-        return "\(String(format: "%.1f", value)) \(UnitPreference.windSpeedSymbol())"
+        return "\(String(format: "%.1f", value)) \(UnitPreference.windSpeedSymbol()) · \(level)级"
+    }
+
+    // Gust speed equivalent on the extended Beaufort scale, not mean wind force.
+    static func gustLevel(_ ms: Double) -> String {
+        let lowerBounds = [0.3, 1.6, 3.4, 5.5, 8.0, 10.8, 13.9, 17.2, 20.8,
+                           24.5, 28.5, 32.7, 37.0, 41.5, 46.2, 51.0, 56.1, 61.3]
+        return lowerBounds.firstIndex(where: { ms < $0 }).map { String($0) } ?? "17+"
     }
 
     static func windMetricText(speed: Double?, degrees: Double?) -> String {
-        guard let speed, speed.isFinite, let degrees, degrees.isFinite else { return "--" }
+        guard let speed, speed.isFinite else { return "--" }
         let displayed = UnitPreference.displayWindSpeed(ms: speed)
         let speedPart = "\(String(format: "%.1f", displayed)) \(UnitPreference.windSpeedSymbol())"
+        guard let degrees, degrees.isFinite else { return speedPart }
         return "\(speedPart) \(WindDirectionFormatter.text(from: degrees))"
     }
 

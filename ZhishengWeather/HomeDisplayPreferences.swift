@@ -15,7 +15,15 @@ enum HomeDisplayPreferences {
     /// 一段：常规下拉刷新阈值（pt）。
     static let refreshPullThreshold: CGFloat = 70
     /// 二段：深拉进入纯净实景阈值（pt）。
-    static let deepPullThreshold: CGFloat = 115
+    static let deepPullThreshold: CGFloat = 142
+
+    static func distance(_ delta: CGSize) -> CGFloat {
+        delta.height > abs(delta.width) ? max(0, delta.height) : 0
+    }
+
+    static func stage(_ distance: CGFloat) -> Int {
+        distance >= deepPullThreshold ? 2 : (distance >= refreshPullThreshold ? 1 : 0)
+    }
 
     static var coldStartPure: Bool {
         UserDefaults.standard.bool(forKey: coldStartPureKey)

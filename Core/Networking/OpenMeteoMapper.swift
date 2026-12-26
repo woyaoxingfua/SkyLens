@@ -123,7 +123,12 @@ enum OpenMeteoMapper {
                     // `freezing_level_height` 单位为米（原值透传，换算/解读归 UI）。
                     uvIndex: optionalDouble(hourly.uv_index, at: index),
                     visibility: optionalDouble(hourly.visibility, at: index),
-                    freezingLevelHeight: optionalDouble(hourly.freezing_level_height, at: index)
+                    freezingLevelHeight: optionalDouble(hourly.freezing_level_height, at: index),
+                    humidity: optionalDouble(hourly.relative_humidity_2m, at: index)
+                        .flatMap { (0...100).contains($0) ? Int($0.rounded()) : nil },
+                    dewPoint: optionalDouble(hourly.dew_point_2m, at: index),
+                    cloudCover: optionalDouble(hourly.cloud_cover, at: index),
+                    pressureMSL: optionalDouble(hourly.pressure_msl, at: index)
                 )
                 points.append(point)
             }

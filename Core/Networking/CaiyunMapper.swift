@@ -247,6 +247,10 @@ enum CaiyunMapper {
     static func parseISODate(_ raw: String, fallbackOffset: Int) -> Date? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
+        // 和风 v1 的逐时、逐日常用分钟精度 UTC，不能套用城市时差。
+        if trimmed.count == 17, trimmed.hasSuffix("Z") {
+            return ISOTimeStringDecoder.date(from: String(trimmed.dropLast()), utcOffsetSeconds: 0)
+        }
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         if let date = formatter.date(from: trimmed) { return date }

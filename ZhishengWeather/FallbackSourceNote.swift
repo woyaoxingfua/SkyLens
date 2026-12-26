@@ -195,6 +195,9 @@ extension FallbackSourceNote {
     /// 字段 → 用户可读标签（**每份文案一处**，不散落在各处）。
     nonisolated static func fieldLabel(_ field: WeatherFieldKey) -> String {
         switch field {
+        case .windGust: return "阵风"
+        case .visibility: return "能见度"
+        case .dewPoint: return "露点"
         case .temperature: return "温度"
         case .pressure: return "气压"
         case .humidity: return "湿度"
@@ -214,7 +217,9 @@ extension FallbackSourceNote {
     /// - Returns: 文本；字段不认识 → **nil**（调用方跳过该行）。
     nonisolated static func displayText(field: WeatherFieldKey, value: Double) -> String? {
         switch field {
-        case .temperature:
+        case .visibility:
+            return value >= 1000 ? String(format: "%.2f km", value / 1000) : String(format: "%.0f m", value)
+        case .temperature, .dewPoint:
             return String(format: "%.1f°C", value)
         case .pressure:
             let digits = UnitPreference.pressureFractionDigits(for: UnitPreference.pressureUnit())
@@ -225,7 +230,7 @@ extension FallbackSourceNote {
             return String(format: "%.0f%%", value)
         case .cloudCover:
             return String(format: "%.0f%%", value)
-        case .windSpeed:
+        case .windSpeed, .windGust:
             let displayed = UnitPreference.displayWindSpeed(ms: value)
             let symbol = UnitPreference.windSpeedSymbol()
             return String(format: "%.1f \(symbol)", displayed)

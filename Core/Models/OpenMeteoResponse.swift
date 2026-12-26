@@ -147,6 +147,10 @@ struct OpenMeteoResponse: Codable, Sendable {
         /// 语义：该海拔高度处气温为 0℃（即**冻雨/雨夹雪的分界高度**）——不是"地面前 0℃ 的高度"，
         /// 也不是海拔。整键可选 + 元素可选。实测（2026-10-06，北京）24 条、0 个 null、2670–4010 m。
         var freezing_level_height: [Double?]? = nil
+        var relative_humidity_2m: [Double?]? = nil
+        var dew_point_2m: [Double?]? = nil
+        var cloud_cover: [Double?]? = nil
+        var pressure_msl: [Double?]? = nil
     }
 
     /// 逐日序列（用于当日高/低温 + F-A 逐日预报）。

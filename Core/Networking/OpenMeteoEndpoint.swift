@@ -117,7 +117,7 @@ enum OpenMeteoEndpoint {
     //   不支持时，Open-Meteo 会返回 HTTP 200 并**静默省略整个键**（`AirQualityEndpoint`
     //   文件头记录了未知字段名会 400，但"变量存在而端点不支持"是另一码事）——
     //   非可选声明会让整包解码失败、**主屏与小组件同时无数据**。
-    static let hourlyFields = ["temperature_2m", "weather_code", "precipitation_probability", "precipitation", "wind_speed_10m", "wind_gusts_10m", "apparent_temperature", "wind_direction_10m", "uv_index", "visibility", "freezing_level_height"].joined(separator: ",")
+    static let hourlyFields = ["temperature_2m", "weather_code", "precipitation_probability", "precipitation", "wind_speed_10m", "wind_gusts_10m", "apparent_temperature", "wind_direction_10m", "uv_index", "visibility", "freezing_level_height", "relative_humidity_2m", "dew_point_2m", "cloud_cover", "pressure_msl"].joined(separator: ",")
 
     /// 逐日字段（v1.1 新增高低温；F-A 追加天气码与最大降水概率；
     /// A1 追加 sunrise/sunset——run37 实测在 unixtime 下返回 epoch 整数，

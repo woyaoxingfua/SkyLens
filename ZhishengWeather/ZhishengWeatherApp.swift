@@ -70,7 +70,13 @@ struct ZhishengWeatherApp: App {
     @ViewBuilder
     private var appContent: some View {
 #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("-terrainPreview") {
+        if ProcessInfo.processInfo.arguments.contains("-plainPreview") {
+            PureWeatherSceneView(snapshot: WeatherFixture.snapshot, terrain: WeatherFixture.terrain,
+                                  timeZone: WeatherFixture.zone, onExit: {})
+        } else if WeatherFixture.isHome {
+            RootView(viewModel: viewModel, appearance: appearance, activityManager: activityManager)
+                .task { viewModel.showFixture() }
+        } else if ProcessInfo.processInfo.arguments.contains("-terrainPreview") {
             TerrainPreviewView()
         } else if let launch = AtmospherePreviewLaunch.resolve(arguments: ProcessInfo.processInfo.arguments) {
             AtmospherePreviewView(initialScene: launch.scene,
@@ -94,6 +100,9 @@ struct ZhishengWeatherApp: App {
 
     private var isDebugAtmospherePreviewLaunch: Bool {
 #if DEBUG
+        WeatherFixture.isHome ||
+        ProcessInfo.processInfo.arguments.contains("-plainPreview") ||
+        ProcessInfo.processInfo.arguments.contains("-terrainPreview") ||
         AtmospherePreviewLaunch.resolve(arguments: ProcessInfo.processInfo.arguments) != nil
 #else
         false

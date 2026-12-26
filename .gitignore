@@ -29,3 +29,14 @@ Thumbs.db
 .idea/
 .vscode/
 *.swp
+
+# Local weather credentials and signing material
+.qweather/
+*.pem
+*.p8
+*.p12
+*.key
+*.mobileprovision
+.env
+.env.*
+!.env.example

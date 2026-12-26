@@ -10,52 +10,76 @@
 
 import Foundation
 
+/// 实况量值兼容数值、数字字符串及 v1 预报使用的 {value, unit}。
+struct QWeatherCurrentMeasurement: Decodable, Sendable {
+    let value: Double?
+    let unit: String?
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if let quantity = try? container.decode(QWeatherResponseQuantity.self) {
+            value = quantity.value?.value
+            unit = quantity.unit?.value
+        } else {
+            value = try container.decode(LenientDouble.self).value
+            unit = nil
+        }
+    }
+}
+
 /// 实况载荷字段（直接形态与 `now` 包装形态共用）。
 struct QWeatherCurrentFields: Decodable, Sendable {
-    var temperature: LenientDouble?
-    var apparentTemperature: LenientDouble?
-    var feelsLike: LenientDouble?
-    var humidity: LenientDouble?
+    var temperature: QWeatherCurrentMeasurement?
+    var apparentTemperature: QWeatherCurrentMeasurement?
+    var feelsLike: QWeatherCurrentMeasurement?
+    var humidity: QWeatherCurrentMeasurement?
+    var relativeHumidity: QWeatherCurrentMeasurement?
+    var windGust: QWeatherCurrentMeasurement?
     var wind: QWeatherResponseWind?
-    var visibility: LenientDouble?
-    var pressure: LenientDouble?
+    var visibility: QWeatherCurrentMeasurement?
+    var pressure: QWeatherCurrentMeasurement?
     var condition: QWeatherResponseCondition?
-    var cloudCover: LenientDouble?
-    var uvIndex: LenientDouble?
+    var cloudCover: QWeatherCurrentMeasurement?
+    var uvIndex: QWeatherCurrentMeasurement?
     var precipitation: QWeatherResponsePrecipitation?
-    var dewPoint: LenientDouble?
+    var dewPoint: QWeatherCurrentMeasurement?
     var isDay: LenientString?
     var obsTime: LenientString?
+    var validTime: LenientString?
+    var metadata: QWeatherDailyResponse.Metadata?
 
     private enum CodingKeys: String, CodingKey {
-        case temperature, apparentTemperature, feelsLike, humidity, wind
+        case temperature, apparentTemperature, feelsLike, humidity, relativeHumidity, wind, windGust
         case visibility, pressure, condition, cloudCover, uvIndex
-        case precipitation, dewPoint, isDay, obsTime
+        case precipitation, dewPoint, isDay, validTime, metadata, obsTime
     }
 }
 
 /// 顶层直接形态（`/weather/v1/current/{lat}/{lon}` 实测）。
 struct QWeatherCurrentDirectResponse: Decodable, Sendable {
-    var temperature: LenientDouble?
-    var apparentTemperature: LenientDouble?
-    var feelsLike: LenientDouble?
-    var humidity: LenientDouble?
+    var temperature: QWeatherCurrentMeasurement?
+    var apparentTemperature: QWeatherCurrentMeasurement?
+    var feelsLike: QWeatherCurrentMeasurement?
+    var humidity: QWeatherCurrentMeasurement?
+    var relativeHumidity: QWeatherCurrentMeasurement?
+    var windGust: QWeatherCurrentMeasurement?
     var wind: QWeatherResponseWind?
-    var visibility: LenientDouble?
-    var pressure: LenientDouble?
+    var visibility: QWeatherCurrentMeasurement?
+    var pressure: QWeatherCurrentMeasurement?
     var condition: QWeatherResponseCondition?
-    var cloudCover: LenientDouble?
-    var uvIndex: LenientDouble?
+    var cloudCover: QWeatherCurrentMeasurement?
+    var uvIndex: QWeatherCurrentMeasurement?
     var precipitation: QWeatherResponsePrecipitation?
-    var dewPoint: LenientDouble?
+    var dewPoint: QWeatherCurrentMeasurement?
     var isDay: LenientString?
     var obsTime: LenientString?
+    var validTime: LenientString?
+    var metadata: QWeatherDailyResponse.Metadata?
     var code: LenientString?
 
     private enum CodingKeys: String, CodingKey {
-        case temperature, apparentTemperature, feelsLike, humidity, wind
+        case temperature, apparentTemperature, feelsLike, humidity, relativeHumidity, wind, windGust
         case visibility, pressure, condition, cloudCover, uvIndex
-        case precipitation, dewPoint, isDay, obsTime, code
+        case precipitation, dewPoint, isDay, validTime, metadata, obsTime, code
     }
 }
 
