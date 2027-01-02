@@ -29,6 +29,15 @@ struct WeatherDetailFeedView: View {
     var footerText: String
     var footerHighlighted: Bool
     var onOpenPure: () -> Void
+    var viewportHeight: CGFloat
+    @Binding var previewDate: Date?
+    @AppStorage("zs.weather.homeScene") private var homeScene = true
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.weatherTheme) private var theme
+
+    private var scenic: Bool { homeScene && selectedMode == .overview }
+    private var headingInk: Color { scenic ? .white : theme.primaryText }
+    private var detailInk: Color { scenic ? .white.opacity(0.93) : theme.secondaryText }
     /// 首页区块偏好的最近一次观察值（nil = 尚未收到变更，回退读静态存储）。
     @State private var observedSectionOrder: [HomeSection]?
     @State private var observedHiddenSections: Set<HomeSection>?
@@ -36,7 +45,8 @@ struct WeatherDetailFeedView: View {
     private var credentialStore: SourceCredentialStore { SourceCredentialStore.shared }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        // 使用 LazyVStack 按需构建屏外区块，降低冷启动开销与常驻 TimelineView 数量。
+        LazyVStack(alignment: .leading, spacing: 16) {
             topBar
 
             if viewModel.isCachedPayloadStale {
@@ -77,47 +87,38 @@ struct WeatherDetailFeedView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 5) {
                         Text(snapshot.location.displayCityTitle)
-                            .font(.system(size: 24, weight: .bold))
-                            .foregroundStyle(Theme.primaryText)
+                            .font(.system(size: 25, weight: .semibold))
+                            .foregroundStyle(headingInk)
                             .lineLimit(1)
                             .minimumScaleFactor(0.75)
                         Image(systemName: "chevron.down")
                             .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(Theme.secondaryText)
+                            .foregroundStyle(detailInk)
                     }
                     if let street = snapshot.location.displayStreetSubtitle {
                         Text(street)
                             .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(Theme.secondaryText)
+                            .foregroundStyle(detailInk)
                             .lineLimit(1)
                     }
                     Text("更新于 \(dateTimeText(snapshot.fetchedAt))")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Theme.secondaryText)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(detailInk)
                 }
+                .shadow(color: .black.opacity(scenic ? 0.24 : 0), radius: 3, y: 1)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("切换城市，当前 \(snapshot.location.displayCityTitle)")
 
             Spacer(minLength: 6)
 
-            HStack(spacing: 8) {
-                Button(action: onOpenPure) {
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(Theme.accent)
-                        .frame(width: 36, height: 36)
-                        .background(Theme.surface.opacity(0.78), in: Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("进入纯净实景天气")
-
+            HStack(spacing: 0) {
                 NavigationLink(value: CityRoute.settings) {
                     Image(systemName: "gearshape.fill")
                         .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(Theme.primaryText.opacity(0.86))
-                        .frame(width: 36, height: 36)
-                        .background(Theme.surface.opacity(0.78), in: Circle())
+                        .foregroundStyle(headingInk.opacity(0.90))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("设置")
@@ -127,13 +128,26 @@ struct WeatherDetailFeedView: View {
                 } label: {
                     Image(systemName: "arrow.clockwise")
                         .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(Theme.primaryText.opacity(0.86))
-                        .frame(width: 36, height: 36)
-                        .background(Theme.surface.opacity(0.78), in: Circle())
+                        .foregroundStyle(headingInk.opacity(0.90))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("刷新")
             }
+            .background {
+                let shape = Capsule()
+                if scenic {
+                    ZStack {
+                        shape.fill(.ultraThinMaterial)
+                        shape.fill(Color.black.opacity(0.24))
+                    }
+                    .environment(\.colorScheme, .dark)
+                } else {
+                    shape.fill(theme.surface.opacity(0.85))
+                }
+            }
+            .overlay(Capsule().stroke(.white.opacity(scenic ? 0.25 : 0.14), lineWidth: 0.7))
         }
     }
 
@@ -141,13 +155,33 @@ struct WeatherDetailFeedView: View {
 
     @ViewBuilder
     private var overviewContent: some View {
-        contextualCards
-        heroSection
-
         let order = observedSectionOrder ?? HomeSectionOrder.current()
         let hidden = observedHiddenSections ?? HomeSectionOrder.hidden()
-        ForEach(order.filter { !hidden.contains($0) }) { section in
-            sectionView(section)
+        if scenic {
+            Group {
+                contextualCards
+            }
+            .environment(\.scenicHomeBackdrop, true)
+            .weatherTheme(.dark)
+            .environment(\.colorScheme, .dark)
+        } else {
+            contextualCards
+        }
+        heroSection
+
+        if scenic {
+            Group {
+                ForEach(order.filter { !hidden.contains($0) }) { section in
+                    sectionView(section)
+                }
+            }
+            .environment(\.scenicHomeBackdrop, true)
+            .weatherTheme(.dark)
+            .environment(\.colorScheme, .dark)
+        } else {
+            ForEach(order.filter { !hidden.contains($0) }) { section in
+                sectionView(section)
+            }
         }
     }
 
@@ -177,20 +211,20 @@ struct WeatherDetailFeedView: View {
                 HStack(spacing: 10) {
                     Image(systemName: "arrow.left.arrow.right.circle.fill")
                         .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(Theme.accentSecondary)
+                        .foregroundStyle(theme.accentSecondary)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(alert.title)
                             .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(Theme.primaryText)
+                            .foregroundStyle(theme.primaryText)
                         Text(alert.summary)
                             .font(.system(size: 11))
-                            .foregroundStyle(Theme.secondaryText)
+                            .foregroundStyle(theme.secondaryText)
                             .lineLimit(1)
                     }
                     Spacer(minLength: 6)
                     Image(systemName: "chevron.right")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Theme.secondaryText)
+                        .foregroundStyle(theme.secondaryText)
                 }
                 .weatherGlassCard(cornerRadius: 16, padding: 12)
             }
@@ -217,15 +251,15 @@ struct WeatherDetailFeedView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("活跃台风 · \(first.displayName)")
                             .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(Theme.primaryText)
+                            .foregroundStyle(theme.primaryText)
                         Text("点击进入雷达云图查看路径与风圈")
                             .font(.system(size: 11))
-                            .foregroundStyle(Theme.secondaryText)
+                            .foregroundStyle(theme.secondaryText)
                     }
                     Spacer(minLength: 6)
                     Image(systemName: "chevron.right")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Theme.secondaryText)
+                        .foregroundStyle(theme.secondaryText)
                 }
                 .weatherGlassCard(cornerRadius: 16, padding: 12)
             }
@@ -234,45 +268,79 @@ struct WeatherDetailFeedView: View {
     }
 
     private var heroSection: some View {
-        VStack(spacing: 9) {
-            Text(Self.heroTemperatureText(snapshot.temperature))
-                .accessibilityIdentifier("home.temperature")
-                .font(.system(size: 94, weight: .thin))
-                .foregroundStyle(Theme.primaryText)
-                .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(0.55)
-
-            HStack(spacing: 10) {
-                WeatherSymbol(code: snapshot.weatherCode,
-                              isDay: snapshot.isDay,
-                              size: 34)
-                Text(snapshot.qWeatherObservation?.condition ?? WMOCodeMapper.description(for: snapshot.weatherCode))
-                    .font(.system(size: 21, weight: .medium))
-                    .foregroundStyle(Theme.primaryText)
+        ZStack(alignment: .top) {
+            if scenic {
+                Color.clear.frame(height: min(565, max(240, viewportHeight * 0.63)))
             }
-
-            HStack(spacing: 10) {
-                Text("体感 \(Int(snapshot.apparentTemperature.rounded()))°")
-                Text("·")
-                Text("最高 \(Int(snapshot.dailyHigh.rounded()))°")
-                Text("·")
-                Text("最低 \(Int(snapshot.dailyLow.rounded()))°")
+            VStack(spacing: 10) {
+                HStack(spacing: 9) {
+                    WeatherSymbol(code: snapshot.weatherCode, isDay: snapshot.isDay, size: 29)
+                    Text(snapshot.qWeatherObservation?.condition ?? WMOCodeMapper.description(for: snapshot.weatherCode))
+                        .font(.title3.weight(.semibold))
+                }
+                .shadow(color: .black.opacity(scenic ? 0.28 : 0), radius: 5, y: 1)
+                Text(Self.heroTemperatureText(snapshot.temperature))
+                    .accessibilityIdentifier("home.temperature")
+                    .font(.system(size: scenic ? 112 : 88, weight: .light, design: .rounded))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.53)
+                    .padding(.vertical, -12)
+                    .shadow(color: .black.opacity(scenic ? 0.34 : 0), radius: 8, y: 2)
+                HStack(spacing: 12) {
+                    Text("体感 \(Int(snapshot.apparentTemperature.rounded()))°")
+                    Capsule().fill(detailInk.opacity(0.45)).frame(width: 1, height: 14)
+                    Label("\(Int(snapshot.dailyHigh.rounded()))°", systemImage: "arrow.up")
+                        .accessibilityLabel("最高 \(Int(snapshot.dailyHigh.rounded())) 度")
+                    Label("\(Int(snapshot.dailyLow.rounded()))°", systemImage: "arrow.down")
+                        .accessibilityLabel("最低 \(Int(snapshot.dailyLow.rounded())) 度")
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(detailInk)
+                .shadow(color: .black.opacity(scenic ? 0.26 : 0), radius: 4, y: 1)
+                if let summary = WeatherSummaryEngine.summary(for: snapshot) {
+                    Text(summary)
+                        .font(.subheadline.weight(.medium))
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 7)
+                        .background {
+                            let shape = Capsule()
+                            if scenic {
+                                ZStack {
+                                    shape.fill(.ultraThinMaterial)
+                                    shape.fill(Color.black.opacity(0.26))
+                                }
+                                .environment(\.colorScheme, .dark)
+                            } else {
+                                shape.fill(theme.surface.opacity(0.82))
+                            }
+                        }
+                        .overlay(Capsule().stroke(.white.opacity(scenic ? 0.16 : 0.0), lineWidth: 0.6))
+                        .padding(.top, 6)
+                }
+                if scenic {
+                    // 克制的纯净实景微入口提示，不打断大景留白。
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                            .font(.system(size: 9.5, weight: .semibold))
+                        Text("轻点观景")
+                            .font(.system(size: 10.5, weight: .medium))
+                    }
+                    .foregroundStyle(.white.opacity(0.52))
+                    .padding(.top, 2)
+                    .shadow(color: .black.opacity(0.22), radius: 3, y: 1)
+                    .accessibilityHidden(true)
+                }
             }
-            .font(.system(size: 13, weight: .medium))
-            .foregroundStyle(Theme.secondaryText)
-
-            if let summary = WeatherSummaryEngine.summary(for: snapshot) {
-                Text(summary)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(Theme.primaryText.opacity(0.88))
-                    .padding(.horizontal, 13)
-                    .padding(.vertical, 6)
-                    .background(Theme.surface.opacity(0.78), in: Capsule(style: .continuous))
-            }
+            .foregroundStyle(headingInk)
+            .padding(.top, scenic ? 38 : 8)
+            .padding(.bottom, 12)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 8)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onOpenPure)
+        .accessibilityAction(named: "进入纯净实景天气", onOpenPure)
     }
 
     // MARK: - 区块分发（HomeSectionOrder 生效）
@@ -309,15 +377,30 @@ struct WeatherDetailFeedView: View {
         }
     }
 
+    /// “现在”显示首页实况。保留该小时的降水概率和后续预报，不修改源快照。
+    private var hourlyStripPoints: [HourlyPoint] {
+        var points = Array(snapshot.hourly.prefix(24))
+        if let first = points.first, first.time.timeIntervalSince(snapshot.fetchedAt) < 60,
+           let temperature = snapshot.temperature, temperature.isFinite {
+            points[0].temperature = temperature
+            points[0].weatherCode = snapshot.weatherCode
+        }
+        return points
+    }
+
     private var hourlySection: some View {
         VStack(alignment: .leading, spacing: 10) {
             sectionHeader(snapshot.hourly.count >= 24 ? "未来 24 小时" : "逐小时预报", symbol: "clock")
-            HourlyStrip(points: Array(snapshot.hourly.prefix(24)),
+            HourlyStrip(points: hourlyStripPoints,
+                        referenceDate: snapshot.fetchedAt,
+                        selectedDate: previewDate,
+                        onSelect: { previewDate = $0 },
                         timeZone: viewModel.selectedTimeZone,
                         sunrise: snapshot.sunrise,
                         sunset: snapshot.sunset)
             HourlyPrecipitationChart(points: Array(snapshot.hourly.prefix(24)),
-                                     timeZone: viewModel.selectedTimeZone)
+                                     timeZone: viewModel.selectedTimeZone,
+                                     embedded: true)
             if !snapshot.hourly.isEmpty {
                 NavigationLink {
                     HourlyReadings(points: snapshot.hourly, timeZone: viewModel.selectedTimeZone)
@@ -331,57 +414,136 @@ struct WeatherDetailFeedView: View {
         .weatherGlassCard(cornerRadius: 20, padding: 14)
     }
 
+    @ViewBuilder
     private var metricsSection: some View {
+        let values = readings
+        let splitForHero = scenic && !typeSize.isAccessibilitySize && values.count > 4
+        let primaryValues = splitForHero ? Array(values.prefix(4)) : values
+        let secondaryValues = splitForHero ? Array(values.dropFirst(4)) : []
         VStack(alignment: .leading, spacing: 12) {
-            sectionHeader("实况指标", symbol: "gauge.with.dots.needle.33percent")
-            metricsGrid
+            if !primaryValues.isEmpty {
+                metricsGrid(for: primaryValues)
+                    .padding(.bottom, scenic && secondaryValues.isEmpty ? 12 : 0)
+            }
+            if !secondaryValues.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    sectionHeader("更多实况指标", symbol: "gauge.with.dots.needle.33percent")
+                    readingGrid(for: secondaryValues)
+                }
+                .weatherGlassCard(cornerRadius: 20, padding: 14)
+            }
             if let detail = snapshot.qWeatherObservation {
                 ObservationSummary(detail: detail, snapshot: snapshot, timeZone: viewModel.selectedTimeZone)
             }
-            fallbackSourceNote
+            fallbackSourceNote(standalone: true)
             fallbackCrossCheck
             HourlyWindChart(points: Array(snapshot.hourly.prefix(24)),
                             timeZone: viewModel.selectedTimeZone)
         }
     }
 
-    private var metricsGrid: some View {
-        let snapshot = ReferenceReadings.supplement(self.snapshot, from: reference?.patch).0
-        return Grid(horizontalSpacing: 12, verticalSpacing: 12) {
-            GridRow {
-                MetricCell(icon: "wind",
-                           value: Self.windMetricText(speed: snapshot.windSpeed,
-                                                      degrees: snapshot.windDirection),
-                           caption: "风速")
-                MetricCell(icon: "humidity.fill",
-                           value: Self.humidityMetricText(snapshot.humidity),
-                           caption: "湿度")
-            }
-            GridRow {
-                MetricCell(icon: "barometer", value: Self.pressureText(snapshot.pressureMSL), caption: "气压")
-                MetricCell(icon: "eye", value: Self.visibilityText(snapshot.visibility), caption: "能见度")
-            }
-            GridRow {
-                MetricCell(icon: "thermometer.medium", value: Self.dewPointText(snapshot.dewPoint), caption: "露点")
-                MetricCell(icon: "cloud.fill", value: Self.cloudCoverText(snapshot.cloudCover), caption: "云量")
-            }
-            GridRow {
-                MetricCell(icon: "wind", value: Self.windGustText(snapshot.windGusts), caption: "阵风")
-                if let elevation = snapshot.elevation, elevation.isFinite {
-                    MetricCell(icon: "mountain.2.fill",
-                               value: "\(Int(elevation.rounded())) m",
-                               caption: "本地海拔")
-                } else if let terrain = viewModel.terrainProfile {
-                    MetricCell(icon: "mountain.2.fill", value: terrain.tagText, caption: "地貌")
-                } else {
-                    MetricCell(icon: "mountain.2.fill", value: "--", caption: "海拔")
+    private struct Reading {
+        let icon: String
+        let name: String
+        let text: String
+        init(_ icon: String, _ name: String, _ text: String) {
+            self.icon = icon
+            self.name = name
+            self.text = text
+        }
+    }
+
+    private var readings: [Reading] {
+        let value = ReferenceReadings.supplement(snapshot, from: reference?.patch).0
+        var all = [
+            Reading("wind", "风速", Self.windMetricText(speed: value.windSpeed, degrees: value.windDirection)),
+            Reading("humidity.fill", "湿度", Self.humidityMetricText(value.humidity)),
+            Reading("cloud.fill", "云量", Self.cloudCoverText(value.cloudCover)),
+            Reading("eye", "能见度", Self.visibilityText(value.visibility)),
+            Reading("barometer", "气压", Self.pressureText(value.pressureMSL)),
+            Reading("thermometer.medium", "露点", Self.dewPointText(value.dewPoint)),
+            Reading("wind", "阵风", Self.windGustText(value.windGusts))
+        ]
+        if let elevation = value.elevation, elevation.isFinite {
+            all.append(Reading("mountain.2.fill", "本地海拔", "\(Int(elevation.rounded())) m"))
+        } else if let terrain = viewModel.terrainProfile {
+            all.append(Reading("mountain.2.fill", "地貌", terrain.tagText))
+        }
+        return all.filter { !$0.text.hasPrefix("--") }
+    }
+
+    @ViewBuilder
+    private func readingGrid(for values: [Reading]) -> some View {
+        let columns = typeSize.isAccessibilitySize ? 1 : min(2, values.count)
+        Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 16) {
+            ForEach(0..<((values.count + columns - 1) / columns), id: \.self) { row in
+                GridRow {
+                    ForEach(0..<columns, id: \.self) { column in
+                        let index = row * columns + column
+                        if index < values.count {
+                            readingCell(values[index])
+                        } else {
+                            Color.clear.frame(height: 1)
+                        }
+                    }
                 }
             }
         }
     }
 
     @ViewBuilder
-    private var fallbackSourceNote: some View {
+    private func metricsGrid(for values: [Reading]) -> some View {
+        if !values.isEmpty {
+            readingGrid(for: values)
+                .padding(.horizontal, 2)
+                .weatherGlassCard(cornerRadius: 20, padding: 16)
+        }
+    }
+
+    private func readingCell(_ item: Reading) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: item.icon)
+                .accessibilityHidden(true)
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(scenic ? Color(red: 0.63, green: 0.87, blue: 1) : theme.accent)
+                .frame(width: 24)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.name).font(.caption.weight(.medium))
+                    .foregroundStyle(detailInk)
+                Text(item.text)
+                    .font(.subheadline.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(headingInk)
+                    .minimumScaleFactor(0.8)
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
+    }
+
+    @ViewBuilder
+    private func fallbackSourceNote(standalone: Bool) -> some View {
+        if standalone {
+            fallbackSourceNoteBody
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    scenic ? Color.black.opacity(0.24) : theme.surface.opacity(0.68),
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(Color.white.opacity(scenic ? 0.14 : 0.0), lineWidth: 0.6)
+                )
+        } else {
+            fallbackSourceNoteBody
+        }
+    }
+
+    @ViewBuilder
+    private var fallbackSourceNoteBody: some View {
         if let request = referenceRequest {
             let supplements = ReferenceReadings.supplement(snapshot, from: reference?.patch).1
             VStack(alignment: .leading, spacing: 3) {
@@ -398,7 +560,7 @@ struct WeatherDetailFeedView: View {
                 }
             }
             .font(.system(size: Theme.FontSize.footnote))
-            .foregroundStyle(Theme.secondaryText)
+            .foregroundStyle(theme.secondaryText)
         } else if viewModel.activePrimarySourceID == .openMeteoForecast {
             FallbackSourceNote(snapshot: snapshot,
                                overlay: attributionCoordinator.solarOverlay,
@@ -441,7 +603,7 @@ struct WeatherDetailFeedView: View {
                                provenance: attributionCoordinator.solarProvenance)
         } else if selectedMode == .multiSource {
             Text("暂无其他来源的实况可对照。")
-                .font(.footnote).foregroundStyle(Theme.secondaryText)
+                .font(.footnote).foregroundStyle(theme.secondaryText)
         }
     }
 
@@ -452,15 +614,15 @@ struct WeatherDetailFeedView: View {
                 Image(systemName: moon.symbolName)
                     .font(.system(size: 30))
                     .symbolRenderingMode(.hierarchical)
-                    .foregroundStyle(Theme.accent)
+                    .foregroundStyle(theme.accent)
                     .frame(width: 40)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(moon.name.rawValue)
                         .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(Theme.primaryText)
+                        .foregroundStyle(theme.primaryText)
                     Text("照亮 \(moon.illuminationPercent)%")
                         .font(.system(size: 12))
-                        .foregroundStyle(Theme.secondaryText)
+                        .foregroundStyle(theme.secondaryText)
                 }
                 Spacer(minLength: 0)
             }
@@ -473,8 +635,18 @@ struct WeatherDetailFeedView: View {
 
             if let moonText = moonRiseSetText {
                 Text(moonText)
-                    .font(.system(size: 11))
-                    .foregroundStyle(Theme.secondaryText)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(theme.secondaryText)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(
+                        scenic ? Color.black.opacity(0.24) : theme.surface.opacity(0.68),
+                        in: Capsule(style: .continuous)
+                    )
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .stroke(Color.white.opacity(scenic ? 0.14 : 0.0), lineWidth: 0.6)
+                    )
                     .frame(maxWidth: .infinity, alignment: .center)
             }
 
@@ -530,21 +702,21 @@ struct WeatherDetailFeedView: View {
             } label: {
                 HStack(spacing: 10) {
                     Image(systemName: "square.stack.3d.up.fill")
-                        .foregroundStyle(Theme.accent)
+                        .foregroundStyle(theme.accent)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(bundle.isDomesticFusionActive
                              ? "国内高精度主源已生效"
                              : "当前由 Open-Meteo 承担主源")
                             .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(Theme.primaryText)
+                            .foregroundStyle(theme.primaryText)
                         Text("主源 \(Self.sourceName(bundle.primarySourceID)) · 逐字段来源可追溯")
                             .font(.system(size: 11))
-                            .foregroundStyle(Theme.secondaryText)
+                            .foregroundStyle(theme.secondaryText)
                     }
                     Spacer(minLength: 6)
                     Image(systemName: "chevron.right")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Theme.secondaryText)
+                        .foregroundStyle(theme.secondaryText)
                 }
                 .weatherGlassCard(cornerRadius: 16, padding: 12)
             }
@@ -556,18 +728,18 @@ struct WeatherDetailFeedView: View {
                 HStack(spacing: 12) {
                     Image(systemName: "key.fill")
                         .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(Theme.accent)
+                        .foregroundStyle(theme.accent)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("配置彩云 / 和风，开启国内高精度主源")
                             .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(Theme.primaryText)
+                            .foregroundStyle(theme.primaryText)
                         Text("当前已自动显示 Open-Meteo、MET Norway 与集合预报")
                             .font(.system(size: 11))
-                            .foregroundStyle(Theme.secondaryText)
+                            .foregroundStyle(theme.secondaryText)
                     }
                     Spacer(minLength: 4)
                     Image(systemName: "chevron.right")
-                        .foregroundStyle(Theme.secondaryText)
+                        .foregroundStyle(theme.secondaryText)
                 }
                 .weatherGlassCard(cornerRadius: 18, padding: 12)
             }
@@ -586,7 +758,7 @@ struct WeatherDetailFeedView: View {
                         + "401/403/429 或连续失败会自动冷却退场并无感回落 Open-Meteo。"
                 )
             }
-            fallbackSourceNote
+            fallbackSourceNote(standalone: false)
             fallbackCrossCheck
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -629,13 +801,13 @@ struct WeatherDetailFeedView: View {
             VStack(spacing: 10) {
                 Image(systemName: "eye.slash")
                     .font(.system(size: 26))
-                    .foregroundStyle(Theme.secondaryText)
+                    .foregroundStyle(theme.secondaryText)
                 Text("空间视图卡片已全部隐藏")
                     .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(Theme.primaryText)
+                    .foregroundStyle(theme.primaryText)
                 Text("可在设置 → 主屏卡片管理中重新开启雷达、卫星云图或台风路径。")
                     .font(.system(size: 12))
-                    .foregroundStyle(Theme.secondaryText)
+                    .foregroundStyle(theme.secondaryText)
                     .multilineTextAlignment(.center)
                 Button("恢复全部默认卡片") { CardVisibilityStore.reset() }
                     .font(.system(size: 13, weight: .semibold))
@@ -722,14 +894,14 @@ struct WeatherDetailFeedView: View {
                         .accessibilityIdentifier("home.temperature")
                         .font(.system(size: 20, weight: .bold))
                         .monospacedDigit()
-                        .foregroundStyle(Theme.primaryText)
+                        .foregroundStyle(theme.primaryText)
                     Text(snapshot.qWeatherObservation?.condition ?? WMOCodeMapper.description(for: snapshot.weatherCode))
                         .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(Theme.primaryText)
+                        .foregroundStyle(theme.primaryText)
                 }
                 Text("体感 \(Int(snapshot.apparentTemperature.rounded()))° · 最高 \(Int(snapshot.dailyHigh.rounded()))° · 最低 \(Int(snapshot.dailyLow.rounded()))°")
                     .font(.system(size: 12))
-                    .foregroundStyle(Theme.secondaryText)
+                    .foregroundStyle(theme.secondaryText)
             }
             Spacer(minLength: 0)
         }
@@ -740,10 +912,10 @@ struct WeatherDetailFeedView: View {
         HStack(spacing: 6) {
             Image(systemName: symbol)
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(Theme.secondaryText)
+                .foregroundStyle(theme.secondaryText)
             Text(title)
                 .font(.system(size: Theme.FontSize.sectionTitle, weight: .semibold))
-                .foregroundStyle(Theme.secondaryText)
+                .foregroundStyle(theme.secondaryText)
             Spacer(minLength: 0)
         }
     }
@@ -752,19 +924,19 @@ struct WeatherDetailFeedView: View {
         HStack(spacing: 10) {
             Image(systemName: icon)
                 .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(Theme.accent)
+                .foregroundStyle(theme.accent)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(Theme.primaryText)
+                    .foregroundStyle(theme.primaryText)
                 Text(detail)
                     .font(.system(size: 11))
-                    .foregroundStyle(Theme.secondaryText)
+                    .foregroundStyle(theme.secondaryText)
             }
             Spacer(minLength: 0)
             Image(systemName: "chevron.right")
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(Theme.secondaryText)
+                .foregroundStyle(theme.secondaryText)
         }
         .weatherGlassCard(cornerRadius: 16, padding: 14)
     }
@@ -773,11 +945,11 @@ struct WeatherDetailFeedView: View {
         VStack(alignment: .center, spacing: 2) {
             Text(footerText)
                 .font(.system(size: Theme.FontSize.footnote))
-                .foregroundStyle(footerHighlighted ? Theme.accentSecondary : Theme.secondaryText)
+                .foregroundStyle(footerHighlighted ? (scenic ? Color(red: 0.64, green: 0.89, blue: 1) : theme.accentSecondary) : detailInk.opacity(0.85))
             Text(Self.sourceAttributionText(attributionCoordinator.attribution,
                                             primarySourceID: viewModel.activePrimarySourceID))
                 .font(.system(size: Theme.FontSize.footnote))
-                .foregroundStyle(footerHighlighted ? Theme.accentSecondary : Theme.secondaryText)
+                .foregroundStyle(footerHighlighted ? (scenic ? Color(red: 0.64, green: 0.89, blue: 1) : theme.accentSecondary) : detailInk.opacity(0.85))
                 .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity, alignment: .center)
@@ -793,7 +965,7 @@ struct WeatherDetailFeedView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .foregroundStyle(Theme.accentSecondary)
+        .foregroundStyle(theme.accentSecondary)
     }
 
     // MARK: - 文案 / 格式

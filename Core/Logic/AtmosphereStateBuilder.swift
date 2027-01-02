@@ -53,7 +53,7 @@ enum AtmosphereStateBuilder {
         let cloud = cloudCoverOverride
             ?? snapshot.cloudCover.map { clamp($0 / 100.0, 0, 1) }
             ?? defaultCloudCover(for: code)
-        let rain = rainOverride ?? defaultRain(for: code)
+        let rain = rainOverride ?? rainSignal(code: code, millimeters: snapshot.rain ?? snapshot.showers)
         let snow = snowOverride ?? defaultSnow(for: code)
         let thunder = thunderOverride ?? (95...99).contains(code)
         let ridge = terrain?.ridgeProfile
@@ -186,6 +186,14 @@ enum AtmosphereStateBuilder {
         case 95...99: return 0.94
         default: return 0.25
         }
+    }
+
+    // Render measured liquid amounts only for a matching rain phenomenon.
+    // Hourly accumulation and probability alone cannot establish current rain.
+    static func rainSignal(code: Int, millimeters: Double?) -> Double {
+        let base = defaultRain(for: code)
+        guard base > 0, let amount = millimeters, amount.isFinite, amount > 0 else { return base }
+        return min(1, 0.55 * base + 0.45 * min(1, sqrt(amount / 6)))
     }
 
     static func defaultRain(for code: Int) -> Double {

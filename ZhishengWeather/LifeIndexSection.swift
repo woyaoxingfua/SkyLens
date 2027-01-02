@@ -17,22 +17,24 @@ struct LifeIndexSection: View {
 
     let items: [LifeIndexItem]
 
+    @Environment(\.weatherTheme) private var theme
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("生活参考")
                 .font(.system(size: Theme.FontSize.sectionTitle, weight: .semibold))
-                .foregroundStyle(Theme.secondaryText)
+                .foregroundStyle(theme.secondaryText)
 
             Text("本地估算 · 仅供参考")
                 .font(.system(size: Theme.FontSize.caption))
-                .foregroundStyle(Theme.secondaryText.opacity(0.7))
+                .foregroundStyle(theme.secondaryText.opacity(0.7))
 
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(items, id: \.kind) { item in
                     HStack(alignment: .firstTextBaseline) {
                         Text(item.kind.displayName)
                             .font(.system(size: Theme.FontSize.metric, weight: .medium))
-                            .foregroundStyle(Theme.primaryText)
+                            .foregroundStyle(theme.primaryText)
                         Spacer(minLength: 8)
                         Text(levelText(for: item))
                             .font(.system(size: Theme.FontSize.caption, weight: .medium))
@@ -60,7 +62,7 @@ struct LifeIndexSection: View {
     private func color(for level: LifeIndexLevel) -> Color {
         switch level {
         case .recommended: return Color(red: 0.24, green: 0.72, blue: 0.45)
-        case .neutral: return Theme.secondaryText
+        case .neutral: return theme.secondaryText
         case .caution: return Color(red: 0.95, green: 0.56, blue: 0.20)
         case .avoid: return Color(red: 0.90, green: 0.30, blue: 0.24)
         }

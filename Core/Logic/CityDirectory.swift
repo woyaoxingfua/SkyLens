@@ -63,11 +63,14 @@ struct CityDirectory: Equatable, Sendable {
     /// - Parameter location: 定位结果。
     /// - Returns: 是否发生了变更（调用方据此决定是否落盘）。
     @discardableResult
-    mutating func upsertCurrentLocation(_ location: LocationInfo) -> Bool {
+    mutating func upsertCurrentLocation(_ location: LocationInfo, explicit: Bool = false) -> Bool {
         // 规则 1：定位被拒 / 失败 / 超时 → no-op。
         guard !location.isFallback else { return false }
 
-        let newID = City.makeID(latitude: location.latitude, longitude: location.longitude)
+        let gridID = City.makeID(latitude: location.latitude, longitude: location.longitude)
+        let collision = cities.contains { !$0.isCurrentLocation && $0.id == gridID }
+        let newID = collision && (explicit || cities.contains(where: { $0.isCurrentLocation }))
+            ? "gps:\(gridID)" : gridID
 
         // 规则 2：已有"当前位置"项 → 一律就地更新（优先级最高，见 doc 注释）。
         if let index = cities.firstIndex(where: { $0.isCurrentLocation }) {
@@ -128,7 +131,7 @@ struct CityDirectory: Equatable, Sendable {
         }
 
         // 规则 4：列表尾部新增（保持至多一项不变式）。
-        let city = City(name: location.displayCityTitle,
+        var city = City(name: location.displayCityTitle,
                         latitude: location.latitude,
                         longitude: location.longitude,
                         isCurrentLocation: true,
@@ -137,6 +140,7 @@ struct CityDirectory: Equatable, Sendable {
                         locality: location.locality,
                         subLocality: location.subLocality,
                         street: location.street)
+        city.id = newID
         cities.append(city)
         return true
     }

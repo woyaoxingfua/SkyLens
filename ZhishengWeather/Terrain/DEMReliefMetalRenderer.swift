@@ -214,18 +214,46 @@ final class DEMReliefMetalRenderer: NSObject, MTKViewDelegate {
         let lightColor: SIMD3<Float>
         let ambientSky: SIMD3<Float>
         let lightPower: Float
+        let nightAmbient = SIMD3<Float>(0.11, 0.15, 0.26)
+        let twilightAmbient = SIMD3<Float>(0.24, 0.27, 0.44)
+        let dayAmbient = SIMD3<Float>(0.42, 0.50, 0.62)
+        let clearFactor = (1.0 - cloudDim * 0.65) * (1.0 - wet * 0.65)
+        let moonPower = Float(0.45 + 0.35 * unit(state.moonIllumination))
+
         if lightInfo.isMoonlight {
-            lightColor = SIMD3<Float>(0.68, 0.78, 0.98)
-            ambientSky = SIMD3<Float>(0.10, 0.14, 0.24)
-            lightPower = Float(0.45 + 0.35 * unit(state.moonIllumination))
+            // 维持 DEMTerrainMeshBuilder.lightDirection 的 -6° 月光切换契约，
+            // 仅在渲染侧将 [-12°, -6°) 的天光平滑过渡到民用暮光起点。
+            let preDawnRaw = Float(unit((state.solarAltitudeDegrees + 12.0) / 6.0))
+            let preDawn = preDawnRaw * preDawnRaw * (3.0 - 2.0 * preDawnRaw)
+            lightColor = simd_mix(SIMD3<Float>(0.68, 0.78, 0.98),
+                                  SIMD3<Float>(0.78, 0.72, 0.88),
+                                  SIMD3<Float>(repeating: preDawn * 0.55 * clearFactor))
+            ambientSky = simd_mix(nightAmbient,
+                                  twilightAmbient * 0.88,
+                                  SIMD3<Float>(repeating: preDawn * 0.75))
+            lightPower = moonPower
         } else {
+            // 民用暮光区间（solarAlt ∈ [-6°, 0°]）：用蓝调/玫瑰紫天光平滑衔接夜间与日间，避免偏暗灰死区间。
+            let twilightRaw = Float(unit((state.solarAltitudeDegrees + 6.0) / 6.0))
+            let twilightT = twilightRaw * twilightRaw * (3.0 - 2.0 * twilightRaw)
+            let dayLiftRaw = Float(unit(state.solarAltitudeDegrees / 14.0))
+            let dayLift = dayLiftRaw * dayLiftRaw * (3.0 - 2.0 * dayLiftRaw)
+            let roseBell = Float(unit(1.0 - Swift.abs(state.solarAltitudeDegrees + 2.2) / 4.2))
+            let roseTint = SIMD3<Float>(0.09, 0.035, 0.025) * (roseBell * roseBell * (3.0 - 2.0 * roseBell) * clearFactor)
+
             let noonColor = SIMD3<Float>(1.0, 0.97, 0.92)
             let goldenColor = SIMD3<Float>(1.0, 0.64, 0.34)
-            lightColor = simd_mix(noonColor, goldenColor, SIMD3<Float>(repeating: warmFactor * (1.0 - wet * 0.7)))
-            ambientSky = simd_mix(SIMD3<Float>(0.16, 0.20, 0.32),
-                                  SIMD3<Float>(0.42, 0.50, 0.62),
-                                  SIMD3<Float>(repeating: dayFactor))
-            lightPower = (1.15 - cloudDim * 0.45 - wet * 0.22) * (0.45 + 0.55 * dayFactor)
+            let twilightLight = SIMD3<Float>(0.88, 0.66, 0.72)
+            let solarColor = simd_mix(noonColor, goldenColor, SIMD3<Float>(repeating: warmFactor * (1.0 - wet * 0.7)))
+            lightColor = simd_mix(twilightLight, solarColor, SIMD3<Float>(repeating: twilightT))
+
+            let baseTwilightAmbient = simd_mix(twilightAmbient * 0.66, twilightAmbient, SIMD3<Float>(repeating: twilightT)) + roseTint
+            ambientSky = simd_mix(baseTwilightAmbient,
+                                  dayAmbient,
+                                  SIMD3<Float>(repeating: dayLift * (0.45 + 0.55 * dayFactor)))
+
+            let solarPower = (1.15 - cloudDim * 0.45 - wet * 0.22) * (0.58 + 0.42 * dayFactor)
+            lightPower = moonPower + (solarPower - moonPower) * twilightT
         }
 
         // 显式闪光优先；未注入时雷暴下给予轻柔偶发脉冲。

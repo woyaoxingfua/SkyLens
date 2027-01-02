@@ -127,6 +127,8 @@ struct AirQualityCard: View {
 
     let airQuality: AirQuality
 
+    @Environment(\.weatherTheme) private var theme
+
     /// 曲线区高度（pt）。
     private let trendCurveHeight: CGFloat = 54
 
@@ -135,32 +137,32 @@ struct AirQualityCard: View {
             // 标题行：等级名 + 着色圆点 + AQI 数值。
             HStack(alignment: .firstTextBaseline) {
                 Circle()
-                    .fill(Self.color(for: level))
+                    .fill(displayColor(for: level))
                     .frame(width: 10, height: 10)
                 Text("空气质量")
                     .font(.system(size: Theme.FontSize.sectionTitle, weight: .semibold))
-                    .foregroundStyle(Theme.secondaryText)
+                    .foregroundStyle(theme.secondaryText)
                 Spacer(minLength: 8)
                 Text(aqiText)
                     .font(.system(size: Theme.FontSize.metric, weight: .semibold))
-                    .foregroundStyle(Self.color(for: level))
+                    .foregroundStyle(displayColor(for: level))
                 Text(level.displayName)
                     .font(.system(size: Theme.FontSize.caption, weight: .medium))
-                    .foregroundStyle(Self.color(for: level))
+                    .foregroundStyle(displayColor(for: level))
             }
 
             // 主导污染物（D-A2-1 简化权重；nil 隐藏该段）。
             if let dominant = airQuality.dominantPollutant {
                 Text("主要污染物：\(dominant)")
                     .font(.system(size: Theme.FontSize.caption))
-                    .foregroundStyle(Theme.secondaryText)
+                    .foregroundStyle(theme.secondaryText)
             }
 
             // 六项分测横向格（缺项 --；MetricCell 签名 = icon/value/caption，
             // icon 用真实存在的 SF Symbol——运行时空白不报错，QA 静态查不出，须人工核）。
             Grid(horizontalSpacing: 8, verticalSpacing: 8) {
                 GridRow {
-                    MetricCell(icon: "airquality", value: concentration(airQuality.pm25, unit: "μg/m³"), caption: "PM2.5")
+                    MetricCell(icon: "aqi.medium", value: concentration(airQuality.pm25, unit: "μg/m³"), caption: "PM2.5")
                     MetricCell(icon: "wind", value: concentration(airQuality.pm10, unit: "μg/m³"), caption: "PM10")
                 }
                 GridRow {
@@ -177,7 +179,7 @@ struct AirQualityCard: View {
             if let eu = airQuality.europeanAqi {
                 Text("欧洲标准 AQI：\(eu)")
                     .font(.system(size: Theme.FontSize.caption))
-                    .foregroundStyle(Theme.secondaryText)
+                    .foregroundStyle(theme.secondaryText)
             }
 
             // P2：24 小时 AQI 趋势（新增区；无逐时数据 → 整块不渲染，AC-B24）。
@@ -206,13 +208,13 @@ struct AirQualityCard: View {
             HStack(spacing: 6) {
                 Text("未来 24 小时 AQI 趋势")
                     .font(.system(size: Theme.FontSize.caption, weight: .medium))
-                    .foregroundStyle(Theme.secondaryText)
+                    .foregroundStyle(theme.secondaryText)
                 Spacer(minLength: 8)
                 // 峰值用其所属档位的语义色（与曲线同源，不另造一套配色）。
                 if let peak = points.compactMap(\.usAqi).max() {
                     Text("最高 \(peak)")
                         .font(.system(size: Theme.FontSize.caption, weight: .medium))
-                        .foregroundStyle(Self.color(for: AqiLevel(usAqi: peak)))
+                        .foregroundStyle(displayColor(for: AqiLevel(usAqi: peak)))
                 }
             }
             trendCurve(points)
@@ -220,39 +222,37 @@ struct AirQualityCard: View {
         }
     }
 
-    /// 曲线区：断点参考线 + 分段着色折线 + 有值圆点。
+    /// 曲线区：使用单个 Canvas 绘制断点参考线、分段着色折线与有值圆点，避免多子视图开销。
     /// 所有几何（哪儿连、哪儿断、什么色）都由 `AqiTrendLayout` 给出。
     private func trendCurve(_ points: [AqiHourlyPoint]) -> some View {
-        GeometryReader { geometry in
-            let layout = AqiTrendLayout(points: points, size: geometry.size)
-            ZStack(alignment: .topLeading) {
-                ForEach(layout.gridLines, id: \.self) { y in
-                    Path { path in
-                        path.move(to: CGPoint(x: 0, y: y))
-                        path.addLine(to: CGPoint(x: geometry.size.width, y: y))
-                    }
-                    .stroke(Theme.divider, lineWidth: 0.5)
-                }
-                ForEach(layout.segments) { segment in
-                    Path { path in
-                        path.move(to: segment.start)
-                        path.addLine(to: segment.end)
-                    }
-                    .stroke(Self.color(for: segment.level),
-                            style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
-                }
-                ForEach(layout.dots) { dot in
-                    Circle()
-                        .fill(Self.color(for: dot.level))
-                        .frame(width: 3.5, height: 3.5)
-                        .position(dot.position)
-                }
+        Canvas { context, size in
+            let layout = AqiTrendLayout(points: points, size: size)
+
+            var gridPath = Path()
+            for y in layout.gridLines {
+                gridPath.move(to: CGPoint(x: 0, y: y))
+                gridPath.addLine(to: CGPoint(x: size.width, y: y))
             }
-            .frame(width: geometry.size.width,
-                   height: geometry.size.height,
-                   alignment: .topLeading)
+            context.stroke(gridPath, with: .color(theme.divider), lineWidth: 0.5)
+
+            let strokeStyle = StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round)
+            for segment in layout.segments {
+                var path = Path()
+                path.move(to: segment.start)
+                path.addLine(to: segment.end)
+                context.stroke(path, with: .color(displayColor(for: segment.level)), style: strokeStyle)
+            }
+
+            for dot in layout.dots {
+                let rect = CGRect(x: dot.position.x - 1.75,
+                                  y: dot.position.y - 1.75,
+                                  width: 3.5,
+                                  height: 3.5)
+                context.fill(Path(ellipseIn: rect), with: .color(displayColor(for: dot.level)))
+            }
         }
         .frame(height: trendCurveHeight)
+        .accessibilityHidden(true)
     }
 
     /// 相对时间轴：只说"距当前多少小时"，不说钟点（见文件头 D-4 说明）。
@@ -260,11 +260,11 @@ struct AirQualityCard: View {
         HStack(spacing: 0) {
             Text("现在")
                 .font(.system(size: 9))
-                .foregroundStyle(Theme.secondaryText)
+                .foregroundStyle(theme.secondaryText)
             Spacer(minLength: 8)
             Text("24 小时后")
                 .font(.system(size: 9))
-                .foregroundStyle(Theme.secondaryText)
+                .foregroundStyle(theme.secondaryText)
         }
     }
 
@@ -282,6 +282,14 @@ struct AirQualityCard: View {
     private func concentration(_ value: Double?, unit: String) -> String {
         guard let value else { return "--" }
         return String(format: "%.1f %@", value, unit)
+    }
+
+    /// 视图内着色：`unknown` 走环境主题的次级文字色，其余复用静态六档语义色。
+    private func displayColor(for level: AqiLevel) -> Color {
+        switch level {
+        case .unknown: return theme.secondaryText
+        default: return Self.color(for: level)
+        }
     }
 
     /// 六档语义色（EPA AQI 惯例色系；色盲可辨由等级文字兜底传达）。

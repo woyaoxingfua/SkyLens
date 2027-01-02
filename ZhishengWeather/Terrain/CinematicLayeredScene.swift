@@ -17,8 +17,7 @@ struct CinematicLayeredScene: View, TerrainSceneRendering {
     let style: TerrainMapStyle
 
     var body: some View {
-        var unified = state
-        unified.terrainBlendStart = site.terrainType == .urbanPlain ? -1 : 0
+        let unified = SceneProjection.sky(state, site: site, mode: .b)
         return AtmosphereRendererView(state: unified)
             .ignoresSafeArea()
     }

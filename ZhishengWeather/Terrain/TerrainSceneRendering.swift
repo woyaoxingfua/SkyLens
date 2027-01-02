@@ -34,9 +34,9 @@ struct TerrainEnginePicker: View {
     @AppStorage(TerrainEngineModePreference.key) private var mode = TerrainEngineModePreference().mode()
     var body: some View {
         Picker("地景引擎", selection: $mode) {
-            Text("电影分层美术").tag(TerrainEngineMode.b)
-            Text("3D 实景航拍").tag(TerrainEngineMode.a)
-            Text("DEM 物理浮雕").tag(TerrainEngineMode.c)
+            Text("分层美术").tag(TerrainEngineMode.b)
+            Text("3D 航拍").tag(TerrainEngineMode.a)
+            Text("DEM 浮雕").tag(TerrainEngineMode.c)
         }
     }
 }

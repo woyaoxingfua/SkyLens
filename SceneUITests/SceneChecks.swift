@@ -5,16 +5,31 @@ final class SceneChecks: XCTestCase {
 
     override func setUpWithError() throws {
         continueAfterFailure = false
+        let managesOwnLaunch = name.contains("testAllWeathers")
+            || name.contains("testLiveLandscape")
+            || name.contains("testLiveLandscapeNight")
+            || name.contains("testMountainDEM")
+        if managesOwnLaunch { return }
         app.launchArguments = ["-homePreview", "-zs.weather.viewMode", "overview", "-zs.weather.coldStartPure", "NO",
                                "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        if name.contains("DynamicHome") {
+            app.launchArguments += ["-homeRenderProbe", "-zs.weather.homeScene", "YES",
+                                    "-zs.weather.homeFollowEngine", "NO", "-zs.weather.stillScene", "NO"]
+        }
         if name.contains("testScrollProfile") { app.launchArguments.append("-scrollSample") }
         if name.contains("testReference") { app.launchArguments.append("-referencePreview") }
+        if name.contains("Midnight") { app.launchArguments.append("-rainPreview") }
         app.launch()
         XCTAssertTrue(app.buttons["home.pure"].waitForExistence(timeout: 25))
     }
 
     private func capture(_ label: String) {
-        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        let shot = XCUIScreen.main.screenshot()
+        if ProcessInfo.processInfo.environment["SIMULATOR_UDID"] != nil {
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("SkyLens-" + label + ".png")
+            try? shot.pngRepresentation.write(to: file, options: .atomic)
+        }
+        let attachment = XCTAttachment(screenshot: shot)
         attachment.name = label
         attachment.lifetime = .keepAlways
         add(attachment)
@@ -24,6 +39,75 @@ final class SceneChecks: XCTestCase {
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.53, dy: y))
             .press(forDuration: 0.08, thenDragTo:
                 app.coordinate(withNormalizedOffset: CGVector(dx: 0.53, dy: end)))
+    }
+
+    func testMidnightRain() {
+        let hour = app.buttons["home.hour.3"]
+        for _ in 0..<5 {
+            if hour.isHittable && hour.frame.midY < app.frame.height * 0.78 { break }
+            drag(0.72, to: 0.46)
+        }
+        hour.tap()
+        let preview = app.buttons["home.preview"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        XCTAssertTrue(preview.label.contains("6月2日 00:00"))
+        XCTAssertTrue(preview.label.contains("2.5 mm"))
+        XCTAssertTrue(preview.label.contains("90%"))
+        capture("midnight-home")
+        preview.tap()
+        let date = app.staticTexts["pure.date"]
+        XCTAssertTrue(date.waitForExistence(timeout: 10))
+        XCTAssertEqual(date.label, "6月2日 00:00")
+        XCTAssertTrue(app.staticTexts["pure.condition"].label.contains("雨"))
+        capture("midnight-scene")
+        for id in ["A", "C", "B"] {
+            let chip = app.buttons["engine." + id]
+            chip.tap()
+            XCTAssertTrue(chip.wait(for: \.isSelected, toEqual: true, timeout: 6))
+            XCTAssertEqual(date.label, "6月2日 00:00")
+            XCTAssertTrue(app.staticTexts["pure.condition"].label.contains("雨"))
+            XCTAssertEqual(app.staticTexts["pure.temperature"].label, "25°")
+            if id == "A" {
+                let loading = app.staticTexts["aerial.loading"]
+                if !loading.waitForNonExistence(timeout: 26) {
+                    capture("aerial-unavailable")
+                    continue
+                }
+            }
+            capture("rain-" + id)
+        }
+    }
+
+    func testHourlyPreview() {
+        let hour = app.buttons["home.hour.3"]
+        for _ in 0..<5 {
+            if hour.isHittable && hour.frame.midY < app.frame.height * 0.78 { break }
+            drag(0.72, to: 0.46)
+        }
+        XCTAssertTrue(hour.isHittable)
+        XCTAssertTrue(app.buttons["home.hour.0"].label.contains("23°"))
+        hour.tap()
+        let preview = app.buttons["home.preview"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        XCTAssertTrue(preview.label.contains("25°"))
+        XCTAssertTrue(preview.label.contains("19:00"))
+        XCTAssertLessThanOrEqual(app.scrollViews["home.scroll"].frame.maxY, preview.frame.minY)
+        capture("forecast-home")
+        app.buttons["home.now"].tap()
+        XCTAssertFalse(preview.exists)
+        hour.tap()
+        preview.tap()
+        let temperature = app.staticTexts["pure.temperature"]
+        XCTAssertTrue(temperature.waitForExistence(timeout: 10))
+        XCTAssertEqual(temperature.label, "25°")
+        XCTAssertTrue(app.descendants(matching: .any)["pure.timeline"].waitForExistence(timeout: 5))
+        capture("forecast-scene")
+        app.buttons["pure.exit"].tap()
+        XCTAssertTrue(app.buttons["home.now"].waitForExistence(timeout: 5))
+        app.buttons["home.now"].tap()
+        app.buttons["home.pure"].tap()
+        XCTAssertTrue(temperature.waitForExistence(timeout: 10))
+        XCTAssertEqual(temperature.label, "23°")
     }
 
     func testDeepPullAndReturn() {
@@ -164,6 +248,27 @@ final class SceneChecks: XCTestCase {
         }
     }
 
+    func testDynamicHome() {
+        let hero = app.staticTexts["home.temperature"]
+        XCTAssertTrue(hero.waitForExistence(timeout: 8))
+        let dock = app.buttons["home.pure"]
+        XCTAssertTrue(dock.isHittable)
+        XCTAssertLessThanOrEqual(app.scrollViews["home.scroll"].frame.maxY, dock.frame.minY)
+        capture("dynamic")
+        let scroll = app.scrollViews["home.scroll"]
+        scroll.swipeUp()
+        XCTAssertFalse(app.buttons["pure.exit"].exists)
+        scroll.swipeDown()
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 8))
+        app.activate()
+        XCTAssertTrue(app.buttons["home.pure"].waitForExistence(timeout: 10))
+        if !hero.isHittable { scroll.swipeDown() }
+        hero.tap()
+        XCTAssertTrue(app.buttons["pure.exit"].waitForExistence(timeout: 10))
+        XCTAssertEqual(app.staticTexts["pure.temperature"].label, "23°")
+    }
+
     func testScrollAndReturn() {
         let scroll = app.scrollViews["home.scroll"]
         XCTAssertTrue(scroll.waitForExistence(timeout: 8))
@@ -180,5 +285,160 @@ final class SceneChecks: XCTestCase {
             .press(forDuration: 0.06, thenDragTo:
                 app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.62)))
         XCTAssertTrue(app.buttons["home.pure"].waitForExistence(timeout: 8))
+    }
+
+    private func recordStatus(_ title: String, detail: String) {
+        XCTContext.runActivity(named: title) { activity in
+            let info = XCTAttachment(string: detail)
+            info.name = title
+            info.lifetime = .keepAlways
+            activity.add(info)
+        }
+    }
+
+    func testAllWeathers() {
+        let weathers = ["sunny", "sunset", "snow", "storm", "haze"]
+        let pureTargets: Set<String> = ["sunset", "snow", "storm"]
+        for weather in weathers {
+            var args = [
+                "-homePreview",
+                "-zs.weather.viewMode", "overview",
+                "-zs.weather.coldStartPure", "NO",
+                "-fixtureWeather", weather,
+                "-zs.weather.homeScene", "YES",
+                "-zs.weather.stillScene", "YES",
+                "-zs.weather.liveLandscape", "NO",
+                "-AppleLanguages", "(zh-Hans)",
+                "-AppleLocale", "zh_CN"
+            ]
+            if weather == "haze" {
+                args += ["-zs.weather.appearance", "light"]
+            }
+            app.launchArguments = args
+            app.launch()
+            XCTAssertTrue(app.staticTexts["home.temperature"].waitForExistence(timeout: 25),
+                          "首页温度未在超时内显示：\(weather)")
+            Thread.sleep(forTimeInterval: 0.6)
+            capture("weather-" + weather)
+
+            if weather == "haze" {
+                let aqiTitle = app.staticTexts["空气质量"]
+                for _ in 0..<10 {
+                    if aqiTitle.exists && aqiTitle.isHittable && aqiTitle.frame.midY < app.frame.height * 0.55 {
+                        break
+                    }
+                    drag(0.76, to: 0.38)
+                }
+                Thread.sleep(forTimeInterval: 0.4)
+                recordStatus(
+                    aqiTitle.exists ? "haze-aqi-visible" : "haze-aqi-not-found",
+                    detail: "weather=haze, appearance=light, aqiTitle.exists=\(aqiTitle.exists), hittable=\(aqiTitle.exists ? aqiTitle.isHittable : false)"
+                )
+                capture("weather-haze-aqi")
+            }
+
+            if pureTargets.contains(weather) {
+                let enterPure = app.buttons["home.pure"]
+                XCTAssertTrue(enterPure.waitForExistence(timeout: 8),
+                              "纯净实景入口未出现：\(weather)")
+                enterPure.tap()
+                XCTAssertTrue(app.buttons["pure.exit"].waitForExistence(timeout: 10),
+                              "未能进入纯净实景：\(weather)")
+                Thread.sleep(forTimeInterval: 2.0)
+                capture("pure-" + weather)
+            }
+        }
+    }
+
+    func testLiveLandscape() {
+        app.launchArguments = [
+            "-homePreview",
+            "-fixtureSite", "riverCity",
+            "-fixtureWeather", "sunny",
+            "-zs.weather.coldStartPure", "YES",
+            "-zs.weather.sceneEngine", "B",
+            "-zs.weather.liveLandscape", "YES",
+            "-zs.weather.stillScene", "YES",
+            "-AppleLanguages", "(zh-Hans)",
+            "-AppleLocale", "zh_CN"
+        ]
+        app.launch()
+        XCTAssertTrue(app.buttons["pure.exit"].waitForExistence(timeout: 25),
+                      "冷启动未能进入纯净实景（liveLandscape）")
+
+        let status = app.staticTexts["landscape.status"]
+        let predicate = NSPredicate(format: "exists == true AND label CONTAINS %@", "OpenFreeMap")
+        let expectation = XCTNSPredicateExpectation(predicate: predicate, object: status)
+        let waitResult = XCTWaiter.wait(for: [expectation], timeout: 28)
+        Thread.sleep(forTimeInterval: 1.2)
+
+        let actualLabel = status.exists ? status.label : "<missing>"
+        let state = waitResult == .completed ? "LOADED" : "TIMEOUT_OR_UNAVAILABLE"
+        recordStatus(
+            "liveLandscape-\(state)",
+            detail: "result=\(waitResult.rawValue), exists=\(status.exists), label=\(actualLabel)"
+        )
+        capture("live-landscape-riverCity")
+    }
+
+    func testLiveLandscapeNight() {
+        app.launchArguments = [
+            "-homePreview",
+            "-fixtureSite", "riverCity",
+            "-fixtureWeather", "night",
+            "-zs.weather.coldStartPure", "YES",
+            "-zs.weather.sceneEngine", "B",
+            "-zs.weather.liveLandscape", "YES",
+            "-zs.weather.stillScene", "YES",
+            "-AppleLanguages", "(zh-Hans)",
+            "-AppleLocale", "zh_CN"
+        ]
+        app.launch()
+        XCTAssertTrue(app.buttons["pure.exit"].waitForExistence(timeout: 25),
+                      "冷启动未能进入纯净实景（liveLandscape 夜景）")
+
+        let status = app.staticTexts["landscape.status"]
+        let predicate = NSPredicate(format: "exists == true AND label CONTAINS %@", "OpenFreeMap")
+        let expectation = XCTNSPredicateExpectation(predicate: predicate, object: status)
+        let waitResult = XCTWaiter.wait(for: [expectation], timeout: 28)
+        Thread.sleep(forTimeInterval: 1.2)
+
+        let actualLabel = status.exists ? status.label : "<missing>"
+        let state = waitResult == .completed ? "LOADED" : "TIMEOUT_OR_UNAVAILABLE"
+        recordStatus(
+            "liveLandscapeNight-\(state)",
+            detail: "result=\(waitResult.rawValue), exists=\(status.exists), label=\(actualLabel)"
+        )
+        capture("live-landscape-riverCity-night")
+    }
+
+    func testMountainDEM() {
+        app.launchArguments = [
+            "-homePreview",
+            "-fixtureSite", "mountain",
+            "-fixtureWeather", "sunny",
+            "-zs.weather.coldStartPure", "YES",
+            "-zs.weather.sceneEngine", "C",
+            "-zs.weather.stillScene", "YES",
+            "-AppleLanguages", "(zh-Hans)",
+            "-AppleLocale", "zh_CN"
+        ]
+        app.launch()
+        XCTAssertTrue(app.buttons["pure.exit"].waitForExistence(timeout: 25),
+                      "冷启动未能进入纯净实景（Engine C 山地）")
+
+        let origin = app.staticTexts["pure.terrainOrigin"]
+        let predicate = NSPredicate(format: "exists == true AND label == %@", "高程网格")
+        let expectation = XCTNSPredicateExpectation(predicate: predicate, object: origin)
+        let waitResult = XCTWaiter.wait(for: [expectation], timeout: 28)
+        Thread.sleep(forTimeInterval: 1.2)
+
+        let actualLabel = origin.exists ? origin.label : "<missing>"
+        let state = waitResult == .completed ? "MEASURED" : "TIMEOUT_OR_FALLBACK"
+        recordStatus(
+            "mountainDEM-\(state)",
+            detail: "result=\(waitResult.rawValue), exists=\(origin.exists), label=\(actualLabel)"
+        )
+        capture("engineC-terrarium-mountain")
     }
 }

@@ -29,6 +29,16 @@ struct HourlyStrip: View {
     let points: [HourlyPoint]
     /// 首项文案（默认「现在」）。
     var leadingLabel: String = "现在"
+    var referenceDate: Date? = nil
+    var selectedDate: Date? = nil
+    var onSelect: ((Date?) -> Void)? = nil
+
+    @Environment(\.weatherTheme) private var theme
+
+    private func representsNow(_ index: Int, _ point: HourlyPoint) -> Bool {
+        guard let referenceDate else { return index == 0 }
+        return index == 0 && point.time.timeIntervalSince(referenceDate) < 60
+    }
     /// 列宽。
     var columnWidth: CGFloat = 56
     /// 图标字号。
@@ -59,7 +69,20 @@ struct HourlyStrip: View {
                 }
                 LazyHStack(spacing: 8) {
                     ForEach(Array(points.enumerated()), id: \.element.id) { index, point in
-                        column(index: index, point: point)
+                        if let onSelect, let referenceDate,
+                           representsNow(index, point) || (60...86400).contains(point.time.timeIntervalSince(referenceDate)) {
+                            let now = representsNow(index, point)
+                            let selected = now ? selectedDate == nil : selectedDate == point.time
+                            Button { onSelect(now || selected ? nil : point.time) } label: {
+                                column(index: index, point: point)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("home.hour.\(index)")
+                            .accessibilityAddTraits(selected ? .isSelected : [])
+                        } else {
+                            column(index: index, point: point)
+                        }
                     }
                 }
                 .padding(.horizontal, 2)
@@ -110,7 +133,7 @@ struct HourlyStrip: View {
             }
             .fill(
                 LinearGradient(
-                    colors: [Theme.accent.opacity(0.32), Theme.accent.opacity(0.02)],
+                    colors: [theme.accent.opacity(0.32), theme.accent.opacity(0.02)],
                     startPoint: .top,
                     endPoint: .bottom
                 )
@@ -131,7 +154,7 @@ struct HourlyStrip: View {
             }
             .stroke(
                 LinearGradient(
-                    colors: [Theme.accentSecondary, Theme.accent],
+                    colors: [theme.accentSecondary, theme.accent],
                     startPoint: .leading,
                     endPoint: .trailing
                 ),
@@ -143,15 +166,16 @@ struct HourlyStrip: View {
     }
 
     private func column(index: Int, point: HourlyPoint) -> some View {
-        VStack(spacing: 8) {
-            // D-4：按传入时区渲染小时（首项固定「现在」文案，不渲染时刻）。
-            Text(index == 0
+        let now = representsNow(index, point)
+        let selected = selectedDate.map { $0 == point.time } ?? now
+        return VStack(spacing: 8) {
+            Text(now
                  ? leadingLabel
                  : WeatherTimeFormatter.string(from: point.time,
                                                format: "H时",
                                                timeZone: timeZone))
-                .font(.system(size: 12, weight: index == 0 ? .semibold : .regular))
-                .foregroundStyle(index == 0 ? Theme.primaryText : Theme.secondaryText)
+                .font(.system(size: 12, weight: selected ? .semibold : .regular))
+                .foregroundStyle(selected ? theme.primaryText : theme.secondaryText)
                 .lineLimit(1)
 
             WeatherSymbol(code: point.weatherCode,
@@ -164,7 +188,7 @@ struct HourlyStrip: View {
 
             Text("\(Int(point.temperature.rounded()))°")
                 .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(Theme.primaryText)
+                .foregroundStyle(theme.primaryText)
                 .monospacedDigit()
                 .lineLimit(1)
 
@@ -177,14 +201,14 @@ struct HourlyStrip: View {
                     Text("\(pct)%")
                         .font(.system(size: 11, weight: pct >= 50 ? .semibold : .regular))
                         .foregroundStyle(pct >= 20
-                                         ? Color(red: 0.22, green: 0.60, blue: 0.96)
-                                         : Theme.secondaryText.opacity(0.65))
+                                         ? theme.accent
+                                         : theme.secondaryText.opacity(0.65))
                         .monospacedDigit()
                         .lineLimit(1)
                 } else {
                     Text("--")
                         .font(.system(size: 11))
-                        .foregroundStyle(Theme.secondaryText.opacity(0.6))
+                        .foregroundStyle(theme.secondaryText.opacity(0.6))
                         .lineLimit(1)
                 }
             }
@@ -193,7 +217,7 @@ struct HourlyStrip: View {
         .padding(.horizontal, 4)
         .frame(width: columnWidth)
         .background(
-            index == 0 ? Theme.primaryText.opacity(0.06) : Color.clear,
+            selected ? theme.accent.opacity(0.16) : Color.clear,
             in: RoundedRectangle(cornerRadius: 12, style: .continuous)
         )
     }

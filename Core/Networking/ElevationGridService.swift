@@ -269,7 +269,10 @@ actor ElevationGridService {
                spanKilometers: Double = defaultSpanKilometers,
                now: Date) async throws -> ElevationGrid {
         let key = cacheKeyPrefix + Self.gridKey(latitude: latitude, longitude: longitude)
-        if let cached = loadCache(key: key, now: now) {
+        if let cached = loadCache(key: key, now: now),
+           abs(cached.centerLatitude - latitude) < 0.000001,
+           abs(cached.centerLongitude - longitude) < 0.000001,
+           cached.spanKilometers == spanKilometers {
             return cached
         }
         guard let requestURL = Self.url(latitude: latitude,

@@ -81,6 +81,24 @@ struct City: Codable, Equatable, Identifiable, Sendable {
         String(format: "%.2f,%.2f", latitude, longitude)
     }
 
+    // Map pins are independent of the legacy city-centre deduplication grid.
+    static func pin(name: String, latitude: Double, longitude: Double,
+                    country: String? = nil, timeZone: String? = nil) -> City? {
+        guard (-90...90).contains(latitude), (-180...180).contains(longitude) else { return nil }
+        let label = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let coordinates = String(format: "%.5f, %.5f", locale: Locale(identifier: "en_US_POSIX"),
+                                 latitude, longitude)
+        var point = City(name: label.isEmpty ? coordinates : label, latitude: latitude,
+                         longitude: longitude, isCurrentLocation: false,
+                         country: country, timeZoneIdentifier: timeZone)
+        point.id = "pin:\(coordinates)"
+        return point
+    }
+
+    func matches(_ location: LocationInfo) -> Bool {
+        latitude == location.latitude && longitude == location.longitude
+    }
+
     // MARK: - 便捷构造
 
     /// 默认城市：北京（复用 `LocationInfo.beijing` 的坐标与名称，不引入第二套默认坐标）。

@@ -25,16 +25,18 @@ struct YesterdayComparisonSection: View {
     /// 今日最低温（℃）。
     let todayLow: Double
 
+    @Environment(\.weatherTheme) private var theme
+
     var body: some View {
         if let yesterday {
             HStack(spacing: 8) {
                 Image(systemName: "clock.arrow.circlepath")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Color(red: 0.22, green: 0.56, blue: 0.90))
+                    .foregroundStyle(theme.accent)
 
                 Text(text(yesterday))
                     .font(.system(size: Theme.FontSize.caption, weight: .medium))
-                    .foregroundStyle(Theme.secondaryText)
+                    .foregroundStyle(theme.secondaryText)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
 

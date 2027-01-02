@@ -41,6 +41,19 @@ final class Phase2TerrainTests: XCTestCase {
         XCTAssertTrue((70...74).contains(p.pitch))
     }
 
+    func testNightRainRetainsSatelliteContrastAndFogRespondsToVisibility() {
+        var state = AtmosphereVisualState(solarAltitudeDegrees: -25, weatherCode: 63, cloudCover: 1, rainIntensity: 0.8)
+        let night = TerrainLighting(state)
+        XCTAssertLessThan(night.aerialTint, 0.50)
+        XCTAssertGreaterThan(night.aerialTint, 0.35)
+        XCTAssertEqual(night.directSun, 0)
+        state.visibilityMeters = 500
+        XCTAssertGreaterThan(TerrainLighting(state).aerialHaze, night.aerialHaze)
+        state.solarAltitudeDegrees = 40
+        let day = TerrainLighting(state)
+        XCTAssertEqual(day.aerialTint, min(day.strength, 0.68), accuracy: 0.001)
+    }
+
     func testNightAndHaze() {
         var state = AtmosphereVisualState()
         let noon = TerrainLighting(state)

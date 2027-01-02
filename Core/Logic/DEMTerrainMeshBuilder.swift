@@ -237,22 +237,23 @@ enum DEMTerrainMeshBuilder {
         let yawOffset = finite(yawOffsetDegrees)
         let pitchOffset = finite(pitchOffsetDegrees)
 
-        // 默认低机位平视观山（4.5°–8°）；手势支持 360° 左右环绕与 2°–28° 自由俯仰。
-        let yawDeg = finite(bearing) * 0.18 + clampedRoll * 8.0 + yawOffset
+        // 默认观山机位：平原保持低机位平视（4.5°–8°），高山自动拉远至网格外缘（>1.414）并适度抬高俯角，
+        // 避免高起伏实测网格（如华山）环绕时相机穿入山体或切穿底边露空。
+        let yawDeg = -(finite(bearing) + clampedRoll * 5.0 + yawOffset)
         let yawRad = yawDeg * .pi / 180.0
-        let distance = 1.02 + mountainFactor * 0.18
-        let elevAngleDeg = 4.5 + (1.0 - mountainFactor) * 3.5 + clampedPitch * 2.0 - pitchOffset * 0.65
+        let distance = 1.06 + mountainFactor * 0.72
+        let elevAngleDeg = 4.5 + (1.0 - mountainFactor) * 3.5 + mountainFactor * 9.5 + clampedPitch * 2.0 - pitchOffset * 0.65
         let elevAngleRad = Swift.max(2.0, Swift.min(28.0, elevAngleDeg)) * .pi / 180.0
 
         let horizDist = distance * cos(elevAngleRad)
         let eyeX = Float(horizDist * sin(yawRad))
         // 高差较大时，视点保持在最高顶点上方，避免环绕到背面时穿山。
         let crest = Swift.min(0.76, safeRelief / 1650.0)
-        let eyeY = Float(distance * sin(elevAngleRad) + Swift.max(0.15, crest + 0.045))
+        let eyeY = Float(distance * sin(elevAngleRad) + Swift.max(0.18, crest + 0.08))
         let eyeZ = Float(horizDist * cos(yawRad))
 
         // 略微抬高目标视点，使远山轮廓自然衔接视平线与天穹。
-        let targetY = Float(0.06 + mountainFactor * 0.22)
+        let targetY = Float(0.06 + mountainFactor * 0.14)
         let eye = SIMD3<Float>(eyeX, eyeY, eyeZ)
         let target = SIMD3<Float>(0, targetY, 0)
 

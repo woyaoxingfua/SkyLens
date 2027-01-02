@@ -48,6 +48,8 @@ struct MinutelyPrecipitationCard: View {
     /// 时刻渲染时区（D-4）。默认设备时区；由 ContentView 透传 `viewModel.selectedTimeZone`。
     var timeZone: TimeZone = .current
 
+    @Environment(\.weatherTheme) private var theme
+
     /// 柱状区高度（pt）。
     private let barAreaHeight: CGFloat = 40
 
@@ -95,7 +97,7 @@ struct MinutelyPrecipitationCard: View {
                                                                  now: context.date) {
                 Text(headline)
                     .font(.system(size: Theme.FontSize.sectionTitle, weight: .bold))
-                    .foregroundStyle(Theme.accent)
+                    .foregroundStyle(theme.accent)
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
                     .padding(.bottom, 10)
@@ -109,10 +111,10 @@ struct MinutelyPrecipitationCard: View {
         HStack(spacing: 6) {
             Image(systemName: "cloud.rain.fill")
                 .font(.system(size: 13))
-                .foregroundStyle(Theme.accentSecondary)
+                .foregroundStyle(theme.accentSecondary)
             Text("短时降水")
                 .font(.system(size: Theme.FontSize.sectionTitle, weight: .semibold))
-                .foregroundStyle(Theme.primaryText)
+                .foregroundStyle(theme.primaryText)
             Spacer(minLength: 4)
             // 长段工程说明收纳到 (i) 弹窗，保持主屏清爽但一键可读。
             InfoPopoverButton(
@@ -144,7 +146,7 @@ struct MinutelyPrecipitationCard: View {
         return VStack(spacing: 0) {
             Spacer(minLength: 0)
             RoundedRectangle(cornerRadius: 2, style: .continuous)
-                .fill(isWet ? Theme.accentSecondary : Theme.divider)
+                .fill(isWet ? theme.accentSecondary : theme.divider)
                 .frame(height: height)
         }
         .frame(maxWidth: .infinity)
@@ -175,7 +177,7 @@ struct MinutelyPrecipitationCard: View {
                 ForEach(points) { point in
                     Text(Self.probabilityLabel(point.probability))
                         .font(.system(size: 9))
-                        .foregroundStyle(Theme.secondaryText)
+                        .foregroundStyle(theme.secondaryText)
                         .lineLimit(1)
                         .frame(maxWidth: .infinity)
                 }
@@ -202,7 +204,7 @@ struct MinutelyPrecipitationCard: View {
             ForEach(Array(points.enumerated()), id: \.element.id) { item in
                 Text(axisLabel(index: item.offset, point: item.element))
                     .font(.system(size: 9))
-                    .foregroundStyle(Theme.secondaryText)
+                    .foregroundStyle(theme.secondaryText)
                     .frame(maxWidth: .infinity)
             }
         }
@@ -221,13 +223,13 @@ struct MinutelyPrecipitationCard: View {
             if let timingText {
                 Text(timingText)
                     .font(.system(size: Theme.FontSize.caption, weight: .medium))
-                    .foregroundStyle(Theme.accent)
+                    .foregroundStyle(theme.accent)
             }
             if let peak = MinutelyPrecipitationEngine.peakPrecipitation(points),
                peak > MinutelyPrecipitationEngine.precipitationThreshold {
                 Text("峰值约 \(String(format: "%.1f", peak)) mm/15min")
                     .font(.system(size: Theme.FontSize.footnote))
-                    .foregroundStyle(Theme.secondaryText)
+                    .foregroundStyle(theme.secondaryText)
             }
         }
     }

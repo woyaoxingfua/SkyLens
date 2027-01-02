@@ -214,9 +214,13 @@ final class CityDirectoryTests: XCTestCase {
         XCTAssertEqual(directory.cities.count, 2, "不变式：列表中至多一个'当前位置'项")
         let currentItems = directory.cities.filter { $0.isCurrentLocation }
         XCTAssertEqual(currentItems.count, 1)
-        XCTAssertEqual(currentItems.first?.id,
-                       City.makeID(latitude: 39.90, longitude: 116.41),
-                       "坐标更新后 id 应同步规范化")
+        let currentID = "gps:" + City.makeID(latitude: 39.90, longitude: 116.41)
+        XCTAssertEqual(currentItems.first?.id, currentID)
+        XCTAssertEqual(Set(directory.cities.map(\.id)).count, 2)
+        XCTAssertTrue(directory.select(currentID))
+        XCTAssertEqual(directory.selectedCity?.isCurrentLocation, true)
+        XCTAssertTrue(directory.select(City.beijingDefault.id))
+        XCTAssertEqual(directory.selectedCity?.isCurrentLocation, false)
         XCTAssertEqual(directory.cities.map(\.name), ["北京", "当前位置"])
     }
 

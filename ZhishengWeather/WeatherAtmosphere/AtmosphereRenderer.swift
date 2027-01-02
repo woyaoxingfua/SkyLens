@@ -50,6 +50,14 @@ final class AtmosphereRenderer: NSObject, MTKViewDelegate {
 
     private var sceneTexture: MTLTexture?
     private var sceneTextureSize: CGSize = .zero
+    /// 复用的离屏 Pass 描述符，避免每帧构造新对象。
+    private let scenePass: MTLRenderPassDescriptor = {
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].storeAction = .store
+        pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+        return pass
+    }()
     private var state: AtmosphereVisualState
     private var startTime: CFTimeInterval = CACurrentMediaTime()
     private var frameIndex: Float = 0
@@ -90,6 +98,7 @@ final class AtmosphereRenderer: NSObject, MTKViewDelegate {
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
         sceneTexture = nil
+        scenePass.colorAttachments[0].texture = nil
         sceneTextureSize = .zero
     }
 
@@ -107,10 +116,9 @@ final class AtmosphereRenderer: NSObject, MTKViewDelegate {
         guard size.width >= 1, size.height >= 1 else { return }
 
         // 无玻璃折射、无地形合成时，直接绘入屏幕，省掉全屏写入和二次采样。
-        let direct = state.terrainBlendStart <= 0 && state.rainIntensity <= 0.04 && !state.thunderstorm
-        if direct {
-            sceneTexture = nil
-        } else if sceneTexture == nil || sceneTextureSize != size {
+        // 雨强阈值与 surfaceFragment 真正绘制边缘水珠的 wet > 0.35 对齐，避免 0.04..0.35 空跑 Pass 2。
+        let direct = state.terrainBlendStart <= 0 && state.rainIntensity <= 0.35 && !state.thunderstorm
+        if !direct, sceneTexture == nil || sceneTextureSize != size {
             sceneTexture = makeSceneTexture(size: size)
             sceneTextureSize = size
         }
@@ -126,12 +134,12 @@ final class AtmosphereRenderer: NSObject, MTKViewDelegate {
 
         guard let commandBuffer = commandQueue.makeCommandBuffer() else { return }
 
-        // Pass 1：大气 → 离屏纹理
-        let scenePass = MTLRenderPassDescriptor()
-        scenePass.colorAttachments[0].texture = sceneTexture
-        scenePass.colorAttachments[0].loadAction = .clear
-        scenePass.colorAttachments[0].storeAction = .store
-        scenePass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+        // Pass 1：大气 → 离屏纹理（仅在需要 Pass 2 时绑定并复用缓存的 Pass 描述符）
+        if !direct {
+            scenePass.colorAttachments[0].texture = sceneTexture
+        } else {
+            scenePass.colorAttachments[0].texture = nil
+        }
         if let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: direct ? renderPass : scenePass) {
             var uniformsCopy = uniforms
             encoder.setRenderPipelineState(atmospherePipeline)

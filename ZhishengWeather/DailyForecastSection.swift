@@ -44,6 +44,8 @@ struct DailyForecastSection: View {
     /// 三档切换状态：默认 3 天（AC-A1-8），会话内记忆，不落盘。
     @State private var visibleDaysChoice: Int = 3
 
+    @Environment(\.weatherTheme) private var theme
+
     /// 日期标签列固定宽度（iPhone SE 375pt 下不溢出，AC-A9 / F-A-8）。
     private let dateColumnWidth: CGFloat = 64
 
@@ -94,7 +96,7 @@ struct DailyForecastSection: View {
         HStack(alignment: .firstTextBaseline) {
             Text("未来数天")
                 .font(.system(size: Theme.FontSize.sectionTitle, weight: .semibold))
-                .foregroundStyle(Theme.secondaryText)
+                .foregroundStyle(theme.secondaryText)
 
             Spacer(minLength: 8)
 
@@ -118,7 +120,7 @@ struct DailyForecastSection: View {
                             .font(.system(size: 10, weight: .semibold))
                     }
                     .font(.system(size: Theme.FontSize.caption, weight: .semibold))
-                    .foregroundStyle(Theme.accent)
+                    .foregroundStyle(theme.accent)
                 }
                 .accessibilityLabel("查看 15 天预报")
             }

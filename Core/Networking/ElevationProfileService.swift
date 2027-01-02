@@ -21,6 +21,8 @@ struct ElevationProfile: Codable, Equatable, Sendable {
     var dominantPeakBearing: Double?
     /// 写入缓存时刻（用于 TTL 判定）。
     var sampledAt: Date? = nil
+    var centerLatitude: Double? = nil
+    var centerLongitude: Double? = nil
 }
 
 /// Open-Meteo 海拔接口响应。
@@ -103,7 +105,8 @@ actor ElevationProfileService {
     /// 取回海拔画像；同格网命中未过期缓存 → 不发网络请求。
     func fetch(latitude: Double, longitude: Double, now: Date) async throws -> ElevationProfile {
         let key = cacheKeyPrefix + Self.gridKey(latitude: latitude, longitude: longitude)
-        if let cached = loadCache(key: key, now: now) {
+        if let cached = loadCache(key: key, now: now),
+           cached.centerLatitude == latitude, cached.centerLongitude == longitude {
             return cached
         }
         guard let url = Self.url(latitude: latitude, longitude: longitude) else {
@@ -125,7 +128,9 @@ actor ElevationProfileService {
             throw WeatherError.badStatus(http.statusCode)
         }
         let dto = try ResponseDecoding.decode(ElevationResponse.self, from: data)
-        let profile = try Self.computeProfile(dto, sampledAt: now)
+        var profile = try Self.computeProfile(dto, sampledAt: now)
+        profile.centerLatitude = latitude
+        profile.centerLongitude = longitude
         saveCache(profile, key: key)
         return profile
     }

@@ -91,6 +91,26 @@ struct PureTimelineSample {
     var snow: Double? = nil
 }
 
+/// 首页和独立观景共用同一时刻、同一坐标的天气及地形输入。
+@MainActor
+struct WeatherSceneFrame {
+    let site: TerrainSite
+    let sky: SolarSkyState
+    let sample: PureTimelineSample
+    let state: AtmosphereVisualState
+
+    init(snapshot: WeatherSnapshot, date: Date, timeZone: TimeZone, aqi: Int?, terrain: TerrainProfile?) {
+        site = TerrainSite(latitude: snapshot.location.latitude, longitude: snapshot.location.longitude,
+                           relief: terrain?.localRelief ?? 0,
+                           elevation: snapshot.elevation ?? Double(terrain?.elevationMeters ?? 0),
+                           terrainType: terrain?.type)
+        sky = PureWeatherSceneView.skyState(snapshot: snapshot, date: date, timeZone: timeZone)
+        sample = PureWeatherSceneView.sample(snapshot: snapshot, at: date, isDay: sky.isDaylight)
+        state = PureWeatherSceneView.sceneState(snapshot: snapshot, sample: sample, date: date,
+                                                timeZone: timeZone, aqi: aqi, terrain: terrain)
+    }
+}
+
 /// 全屏纯净实景页面。
 @MainActor
 struct PureWeatherSceneView: View {
@@ -101,13 +121,26 @@ struct PureWeatherSceneView: View {
     var timeZone: TimeZone = .current
     var onExit: () -> Void
 
-    @State private var hourOffset: Double = 0
+    @State private var hourOffset: Double
+
+    init(snapshot: WeatherSnapshot, terrain: TerrainProfile?, aqi: Int? = nil,
+         timeZone: TimeZone = .current, initialDate: Date? = nil, onExit: @escaping () -> Void) {
+        self.snapshot = snapshot
+        self.terrain = terrain
+        self.aqi = aqi
+        self.timeZone = timeZone
+        self.onExit = onExit
+        let seconds = initialDate?.timeIntervalSince(snapshot.fetchedAt) ?? 0
+        _hourOffset = State(initialValue: (60...86400).contains(seconds) ? seconds / 3600 : 0)
+    }
+
     @State private var isPlaying: Bool = false
     @StateObject private var playback = ScenePlaybackClock()
     @Environment(\.scenePhase) private var appPhase
     @AppStorage("zs.weather.followDevice") private var followDevice = true
     @AppStorage("zs.weather.stillScene") private var stillScene = false
     @State private var origin: TerrainOrigin = .loading
+    @AppStorage("zs.weather.liveLandscape") private var liveLandscape = false
     @State private var immersive = false
     @State private var hasCameraOffset = false
     @State private var resetRevision = 0
@@ -118,36 +151,23 @@ struct PureWeatherSceneView: View {
     var body: some View {
         GeometryReader { proxy in
             let date = snapshot.fetchedAt.addingTimeInterval(hourOffset * 3600)
-            let solar = Self.solarEvents(for: date, snapshot: snapshot, timeZone: timeZone)
-            let sky = SolarSkyEngine.state(for: date,
-                                           sunrise: solar.sunrise,
-                                           sunset: solar.sunset,
-                                           latitude: snapshot.location.latitude,
-                                           longitude: snapshot.location.longitude,
-                                           timeZone: timeZone,
-                                           fallbackIsDay: Self.wallClockIsDay(date, timeZone: timeZone))
-            let sample = Self.sample(snapshot: snapshot, at: date, isDay: sky.isDaylight)
-            let visualState = Self.sceneState(snapshot: snapshot, sample: sample, date: date,
-                                               timeZone: timeZone, aqi: aqi, terrain: terrain)
+            let frame = WeatherSceneFrame(snapshot: snapshot, date: date, timeZone: timeZone, aqi: aqi, terrain: terrain)
+            let sky = frame.sky
+            let sample = frame.sample
+            let phaseName = Self.displayPhaseName(skyPhase: sky.phase, state: frame.state)
             ZStack {
-                InteractiveWeatherStage(site: TerrainSite(
-                    latitude: snapshot.location.latitude,
-                    longitude: snapshot.location.longitude,
-                    relief: terrain?.localRelief ?? 0,
-                    elevation: snapshot.elevation ?? Double(terrain?.elevationMeters ?? 0),
-                    terrainType: terrain?.type),
-                    state: visualState, enableMotion: engine != .a && followDevice && !reduceMotion && !stillScene,
+                InteractiveWeatherStage(site: frame.site, state: frame.state, enableMotion: engine != .a && followDevice && !reduceMotion && !stillScene,
                     resetRevision: resetRevision, hasCameraOffset: $hasCameraOffset,
                     origin: $origin, immersive: immersive, setImmersive: setImmersive, resetCamera: resetCamera)
                     .ignoresSafeArea()
                 if !immersive {
                     readabilityOverlay(size: proxy.size)
                         .ignoresSafeArea()
-                    foregroundContent(phaseName: sky.phase.displayName,
+                    foregroundContent(phaseName: phaseName,
                                       sample: sample,
                                       date: date,
                                       size: proxy.size)
-                    bottomTimeline(phaseName: sky.phase.displayName,
+                    bottomTimeline(phaseName: phaseName,
                                    date: date,
                                    size: proxy.size)
                 }
@@ -214,7 +234,14 @@ struct PureWeatherSceneView: View {
                             Toggle("跟随手机转动", isOn: $followDevice)
                         }
                     }
-                    TerrainEnginePicker()
+                    Picker("地景引擎", selection: $engine) {
+                        Text(engineBTitle).tag(TerrainEngineMode.b)
+                        Text("3D 航拍").tag(TerrainEngineMode.a)
+                        Text("DEM 浮雕").tag(TerrainEngineMode.c)
+                    }
+                    if engine == .b {
+                        Toggle("按地点加载街区（OpenFreeMap）", isOn: $liveLandscape)
+                    }
                     if engine != .b {
                         TerrainStylePicker()
                     }
@@ -260,6 +287,7 @@ struct PureWeatherSceneView: View {
                     .shadow(color: .black.opacity(0.32), radius: 16, y: 4)
                 if let code = sample.weatherCode {
                     Text(WMOCodeMapper.description(for: code))
+                        .accessibilityIdentifier("pure.condition")
                         .font(.system(size: 22, weight: .medium))
                         .foregroundStyle(.white.opacity(0.95))
                         .shadow(color: .black.opacity(0.25), radius: 8, y: 2)
@@ -275,6 +303,7 @@ struct PureWeatherSceneView: View {
                     if engine == .c {
                         Text("·")
                         Text(origin.rawValue)
+                            .accessibilityIdentifier("pure.terrainOrigin")
                     } else if let tag = terrain?.tagText {
                         Text("·")
                         Text(tag)
@@ -332,10 +361,11 @@ struct PureWeatherSceneView: View {
                     .accessibilityLabel(isPlaying ? "暂停 24 小时推演" : "推演全天")
 
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("24 小时推演")
+                        Text(hourOffset < 1.0 / 60.0 ? "24 小时推演" : "预报 · 24 小时推演")
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(.white.opacity(0.92))
                         Text(WeatherTimeFormatter.string(from: date, format: "M月d日 HH:mm", timeZone: timeZone))
+                            .accessibilityIdentifier("pure.date")
                             .font(.system(size: 10))
                             .foregroundStyle(.white.opacity(0.68))
                     }
@@ -430,9 +460,13 @@ struct PureWeatherSceneView: View {
 
     // MARK: - 引擎切换栏 & 自由视角手势
 
+    private var engineBTitle: String {
+        liveLandscape ? "实景美术" : "分层美术"
+    }
+
     private var engineControlBar: some View {
         HStack(spacing: 6) {
-            engineChip(.b, title: "分层美术")
+            engineChip(.b, title: engineBTitle)
             engineChip(.a, title: "3D 航拍")
             engineChip(.c, title: "DEM 浮雕")
             if engine != .b {
@@ -548,6 +582,13 @@ struct PureWeatherSceneView: View {
         return min(24, base + max(0, elapsed) * 2.0)
     }
 
+    static func skyState(snapshot: WeatherSnapshot, date: Date, timeZone: TimeZone) -> SolarSkyState {
+        let solar = solarEvents(for: date, snapshot: snapshot, timeZone: timeZone)
+        return SolarSkyEngine.state(for: date, sunrise: solar.sunrise, sunset: solar.sunset,
+                                    latitude: snapshot.location.latitude, longitude: snapshot.location.longitude,
+                                    timeZone: timeZone, fallbackIsDay: wallClockIsDay(date, timeZone: timeZone))
+    }
+
     nonisolated static func solarEvents(for date: Date,
                                         snapshot: WeatherSnapshot,
                                         timeZone: TimeZone) -> (sunrise: Date?, sunset: Date?) {
@@ -623,8 +664,10 @@ struct PureWeatherSceneView: View {
                                   apparentTemperature: nearest.apparentTemperature, humidity: nearest.humidity,
                                   visibility: optional(lower.visibility, upper.visibility),
                                   cloud: mix(cloud(lower), cloud(upper)),
-                                  rain: mix(AtmosphereStateBuilder.defaultRain(for: lower.weatherCode),
-                                            AtmosphereStateBuilder.defaultRain(for: upper.weatherCode)),
+                                  rain: mix(AtmosphereStateBuilder.rainSignal(code: lower.weatherCode,
+                                                                             millimeters: lower.precipitation),
+                                            AtmosphereStateBuilder.rainSignal(code: upper.weatherCode,
+                                                                             millimeters: upper.precipitation)),
                                   snow: mix(AtmosphereStateBuilder.defaultSnow(for: lower.weatherCode),
                                             AtmosphereStateBuilder.defaultSnow(for: upper.weatherCode)))
     }
@@ -641,6 +684,8 @@ struct PureWeatherSceneView: View {
             input.windDirection = sample.windDirection
             input.visibility = sample.visibility
             input.cloudCover = nil
+            input.rain = nil
+            input.showers = nil
         }
         return AtmosphereStateBuilder.state(snapshot: input, date: date, timeZone: timeZone,
                                             aqi: current ? aqi : nil, terrain: terrain,
@@ -648,7 +693,39 @@ struct PureWeatherSceneView: View {
                                             snowOverride: sample.snow)
     }
 
-    private nonisolated static func temperatureText(_ value: Double?) -> String {
+    nonisolated static func precipitationText(_ point: HourlyPoint) -> String? {
+        var parts: [String] = []
+        if let amount = point.precipitation, amount.isFinite, amount > 0 {
+            parts.append(amount < 0.1 ? "降水 <0.1 mm" : String(format: "降水 %.1f mm", amount))
+        }
+        if let chance = point.precipitationProbability, (0...100).contains(chance) {
+            parts.append("概率 \(Int(chance.rounded()))%")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// 结合当前大气视觉状态修正容易与实况冲突的天光阶段文案（如阴雨正午/深夜）。
+    private static func displayPhaseName(skyPhase: SolarSkyPhase, state: AtmosphereVisualState) -> String {
+        switch skyPhase {
+        case .noonClear:
+            if state.snowIntensity > 0.05 { return "白昼降雪" }
+            if state.thunderstorm { return "白昼雷暴" }
+            if state.rainIntensity > 0.05 { return "白昼降雨" }
+            if (state.visibilityMeters ?? 20_000) < 2_500 || (state.aqi ?? 0) >= 150 { return "白昼雾霾" }
+            if state.cloudCover >= 0.72 { return "白昼阴云" }
+            return skyPhase.displayName
+        case .deepNight:
+            if state.snowIntensity > 0.05 { return "深夜降雪" }
+            if state.thunderstorm { return "雷雨之夜" }
+            if state.rainIntensity > 0.05 { return "深夜降雨" }
+            if state.cloudCover >= 0.75 { return "深夜阴云" }
+            return skyPhase.displayName
+        default:
+            return skyPhase.displayName
+        }
+    }
+
+    nonisolated static func temperatureText(_ value: Double?) -> String {
         guard let value, value.isFinite else { return "--°" }
         return "\(Int(value.rounded()))°"
     }
@@ -669,10 +746,20 @@ private struct InteractiveWeatherStage: View {
 
     @StateObject private var motion = ParallaxMotionModel()
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var yaw: Double = 0
     @State private var pitch: Double = 0
+    @State private var resetTask: Task<Void, Never>?
     @GestureState private var drag: CGSize = .zero
     @GestureState private var pinching = false
+
+    private static func normalizeYaw(_ angle: Double) -> Double {
+        guard angle.isFinite else { return 0 }
+        var r = angle.truncatingRemainder(dividingBy: 360)
+        if r > 180 { r -= 360 }
+        if r < -180 { r += 360 }
+        return r
+    }
 
     private var cameraState: AtmosphereVisualState {
         var result = state
@@ -716,11 +803,45 @@ private struct InteractiveWeatherStage: View {
         .onChange(of: resetRevision) { _, _ in
             motion.stop()
             if enableMotion && scenePhase == .active { motion.start() }
+            animateResetCamera()
+        }
+        .onDisappear {
+            resetTask?.cancel()
+            resetTask = nil
+            motion.stop()
+        }
+    }
+
+    private func animateResetCamera() {
+        resetTask?.cancel()
+        resetTask = nil
+        let startYaw = yaw
+        let startPitch = pitch
+        if reduceMotion || (abs(startYaw) < 0.05 && abs(startPitch) < 0.05) {
             yaw = 0
             pitch = 0
             hasCameraOffset = false
+            return
         }
-        .onDisappear { motion.stop() }
+        // 使用真实帧间插值驱动 easeOut 复位，确保 Metal 与 MapKit 相机都能平滑归位。
+        let duration: CFTimeInterval = 0.36
+        let startTime = CACurrentMediaTime()
+        resetTask = Task { @MainActor in
+            while !Task.isCancelled {
+                let progress = min(1.0, (CACurrentMediaTime() - startTime) / duration)
+                let eased = 1.0 - pow(1.0 - progress, 3.0)
+                yaw = startYaw * (1.0 - eased)
+                pitch = startPitch * (1.0 - eased)
+                if progress >= 1.0 {
+                    yaw = 0
+                    pitch = 0
+                    hasCameraOffset = false
+                    resetTask = nil
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(16))
+            }
+        }
     }
 
     private var cameraDrag: some Gesture {
@@ -728,9 +849,18 @@ private struct InteractiveWeatherStage: View {
             .updating($drag) { value, translation, _ in
                 translation = pinching ? .zero : value.translation
             }
+            .onChanged { _ in
+                if resetTask != nil {
+                    resetTask?.cancel()
+                    resetTask = nil
+                }
+            }
             .onEnded { value in
                 guard !pinching else { return }
-                yaw += Double(value.translation.width) * 0.38
+                resetTask?.cancel()
+                resetTask = nil
+                // 将 yaw 归一化到 [-180, 180]，避免旋转满一圈后复位按钮常驻。
+                yaw = Self.normalizeYaw(yaw + Double(value.translation.width) * 0.38)
                 pitch = clampedPitch(value.translation.height)
                 hasCameraOffset = abs(yaw) > 0.5 || abs(pitch) > 0.5
             }

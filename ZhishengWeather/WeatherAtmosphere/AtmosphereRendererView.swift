@@ -24,6 +24,7 @@ enum SceneCadence {
 class WeatherRenderSurface: MTKView {
     private var pixelLimit: CGFloat = 800
     private var limited = false
+    var homeSurface = false
     private var dynamicWeather = true
     private var lastMovement: TimeInterval = 0
     private var previousSun: Double?
@@ -58,7 +59,7 @@ class WeatherRenderSurface: MTKView {
     }
 
     private func refreshCadence() {
-        let rate = SceneCadence.fps(limited: limited, active: dynamicWeather || relaxTask != nil)
+        let rate = homeSurface ? 15 : SceneCadence.fps(limited: limited, active: dynamicWeather || relaxTask != nil)
         if preferredFramesPerSecond != rate { preferredFramesPerSecond = rate }
     }
 
@@ -71,6 +72,10 @@ class WeatherRenderSurface: MTKView {
         applyBudget()
     }
 
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
     @objc nonisolated private func adjustBudget() {
         Task { @MainActor [weak self] in self?.applyBudget() }
     }
@@ -79,7 +84,7 @@ class WeatherRenderSurface: MTKView {
         let info = ProcessInfo.processInfo
         limited = info.isLowPowerModeEnabled || info.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
         refreshCadence()
-        pixelLimit = limited ? 480 : 800
+        pixelLimit = limited ? 480 : (homeSurface ? 540 : 800)
         setNeedsLayout()
     }
 
@@ -112,6 +117,7 @@ struct AtmosphereRendererView: UIViewRepresentable {
 
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.homeRenderPolicy) private var homePolicy
     @AppStorage("zs.weather.stillScene") private var stillScene = false
 
     func makeCoordinator() -> Coordinator {
@@ -122,6 +128,7 @@ struct AtmosphereRendererView: UIViewRepresentable {
         let mtkView = AtmosphereMTKView(frame: .zero,
                                         device: MTLCreateSystemDefaultDevice())
         mtkView.colorPixelFormat = .bgra8Unorm
+        mtkView.homeSurface = homePolicy != nil
         mtkView.configureBudget()
         mtkView.track(state)
         mtkView.isOpaque = state.terrainBlendStart <= 0
@@ -135,9 +142,9 @@ struct AtmosphereRendererView: UIViewRepresentable {
             mtkView.delegate = renderer
             context.coordinator.renderer = renderer
         }
-        context.coordinator.animated = !reduceMotion && !stillScene
+        context.coordinator.animated = !reduceMotion && !stillScene && homePolicy?.constrained != true
         context.coordinator.attach(view: mtkView)
-        context.coordinator.setSceneActive(scenePhase == .active)
+        context.coordinator.setSceneActive(scenePhase == .active && homePolicy?.scrolling != true)
         mtkView.onWindowVisibilityChange = { [weak coordinator = context.coordinator] visible in
             coordinator?.setWindowVisible(visible)
         }
@@ -147,9 +154,9 @@ struct AtmosphereRendererView: UIViewRepresentable {
     func updateUIView(_ uiView: AtmosphereMTKView, context: Context) {
         uiView.isOpaque = state.terrainBlendStart <= 0
         uiView.track(state)
-        context.coordinator.animated = !reduceMotion && !stillScene
+        context.coordinator.animated = !reduceMotion && !stillScene && homePolicy?.constrained != true
         let changed = context.coordinator.renderer?.update(state: state) == true
-        context.coordinator.setSceneActive(scenePhase == .active)
+        context.coordinator.setSceneActive(scenePhase == .active && homePolicy?.scrolling != true)
         if changed { context.coordinator.invalidate() }
     }
 
@@ -220,6 +227,14 @@ struct AtmosphereRendererView: UIViewRepresentable {
             renderer?.isActive = rendering
             view?.isPaused = !continuous
             view?.enableSetNeedsDisplay = !continuous
+            #if DEBUG
+            if let view, view.homeSurface, ProcessInfo.processInfo.arguments.contains("-homeRenderProbe") {
+                let url = FileManager.default.temporaryDirectory.appendingPathComponent("home-render.txt")
+                let line = "visible=\(windowIsVisible) scene=\(sceneIsActive) app=\(appIsActive) paused=\(view.isPaused) fps=\(view.preferredFramesPerSecond)\n"
+                let previous = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+                try? (String(previous.suffix(4096)) + line).write(to: url, atomically: true, encoding: .utf8)
+            }
+            #endif
             invalidate()
         }
 

@@ -6,11 +6,77 @@
 //
 
 import XCTest
+import MetalKit
 @testable import ZhishengWeather
 
 final class PureWeatherSceneTests: XCTestCase {
 
     private let timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
+
+    func testPreviewBoundToCityCoordinatesAndIssueTime() {
+        let start = Date(timeIntervalSince1970: 1780318800)
+        let date = start.addingTimeInterval(10800)
+        let rain = HourlyPoint(time: date, temperature: 21, weatherCode: 63, precipitation: 2.5)
+        var snapshot = makeSnapshot(fetchedAt: start, hourly: [rain])
+        let selection = HomeForecastSelection(cityID: "A", snapshot: snapshot, date: date)
+        XCTAssertEqual(selection.resolve(cityID: "A", snapshot: snapshot), rain)
+        XCTAssertNil(selection.resolve(cityID: "B", snapshot: snapshot))
+        let original = snapshot.location.latitude
+        snapshot.location.latitude += 0.001
+        XCTAssertNil(selection.resolve(cityID: "A", snapshot: snapshot))
+        snapshot.location.latitude = original
+        snapshot.fetchedAt = start.addingTimeInterval(1)
+        XCTAssertNil(selection.resolve(cityID: "A", snapshot: snapshot))
+    }
+
+    func testMidnightRainAndMissingForecast() {
+        let start = Date(timeIntervalSince1970: 1780318800)
+        let date = start.addingTimeInterval(10800)
+        let rain = HourlyPoint(time: date, temperature: 21, weatherCode: 63,
+                               precipitationProbability: 90, precipitation: 2.5)
+        var snapshot = makeSnapshot(fetchedAt: start, hourly: [rain])
+        snapshot.rain = 20
+        snapshot.weatherCode = 95
+        func state(_ time: Date) -> AtmosphereVisualState {
+            let sample = PureWeatherSceneView.sample(snapshot: snapshot, at: time, isDay: false)
+            return PureWeatherSceneView.sceneState(snapshot: snapshot, sample: sample, date: time,
+                                                  timeZone: timeZone, aqi: nil, terrain: nil)
+        }
+        XCTAssertEqual(state(date).rainIntensity, AtmosphereStateBuilder.rainSignal(code: 63, millimeters: 2.5))
+        XCTAssertFalse(state(date).thunderstorm)
+        XCTAssertEqual(state(date.addingTimeInterval(3600)).rainIntensity, 0)
+        XCTAssertEqual(PureWeatherSceneView.precipitationText(rain), "降水 2.5 mm · 概率 90%")
+        XCTAssertNil(PureWeatherSceneView.precipitationText(HourlyPoint(time: date, temperature: 20, weatherCode: 0)))
+    }
+
+    func testEnginesShareWeatherAndProjectAnglesOnlyOnce() {
+        let site = TerrainSite(latitude: 22, longitude: 113, bearing: 30)
+        var state = AtmosphereVisualState(solarAltitudeDegrees: 25, solarAzimuthDegrees: 100,
+                                          moonAzimuthDegrees: 245, weatherCode: 95, cloudCover: 0.9,
+                                          rainIntensity: 0.8, thunderstorm: true, windDirectionDegrees: 120)
+        state.cameraYawOffsetDegrees = 60
+        for mode in TerrainEngineMode.allCases {
+            let projected = SceneProjection.sky(state, site: site, mode: mode)
+            XCTAssertEqual(projected.solarAzimuthDegrees, 10)
+            XCTAssertEqual(projected.moonAzimuthDegrees, 155)
+            XCTAssertEqual(projected.windDirectionDegrees, 30)
+            var restored = projected
+            restored.solarAzimuthDegrees += 90
+            restored.moonAzimuthDegrees += 90
+            restored.windDirectionDegrees += 90
+            restored.terrainBlendStart = state.terrainBlendStart
+            XCTAssertEqual(restored, state)
+        }
+        let camera = DEMTerrainMeshBuilder.camera(relief: 0, elevation: 0, bearing: 30,
+                                                 roll: 0, pitch: 0, yawOffsetDegrees: 60)
+        XCTAssertLessThan(camera.eye.x, 0)
+        XCTAssertEqual(camera.eye.z, 0, accuracy: 0.001)
+        var clear = AtmosphereVisualState(solarAltitudeDegrees: 40, cloudCover: 0)
+        let sunlight = TerrainLighting(clear)
+        clear.cloudCover = 1
+        XCTAssertGreaterThan(TerrainLighting(clear).strength, sunlight.strength)
+        XCTAssertEqual(TerrainLighting(clear).directSun, 0)
+    }
 
     private func makeSnapshot(fetchedAt: Date,
                               sunrise: Date? = nil,
@@ -189,6 +255,54 @@ final class PureWeatherSceneTests: XCTestCase {
         XCTAssertNil(missing.weatherCode)
         XCTAssertFalse(state.thunderstorm)
         XCTAssertEqual(state.rainIntensity, 0)
+    }
+
+    @MainActor
+    func testHomeSurfaceSuspendsAndResumes() {
+        let surface = AtmosphereMTKView(frame: CGRect(x: 0, y: 0, width: 400, height: 860),
+                                        device: MTLCreateSystemDefaultDevice())
+        surface.homeSurface = true
+        surface.configureBudget()
+        let coordinator = AtmosphereRendererView.Coordinator()
+        coordinator.attach(view: surface)
+        defer { coordinator.teardown() }
+        coordinator.setWindowVisible(true)
+        XCTAssertEqual(surface.preferredFramesPerSecond, 15)
+        XCTAssertFalse(surface.isPaused)
+        coordinator.setSceneActive(false)
+        XCTAssertTrue(surface.isPaused)
+        coordinator.setSceneActive(true)
+        XCTAssertFalse(surface.isPaused)
+        coordinator.animated = false
+        coordinator.applyGate()
+        XCTAssertTrue(surface.isPaused)
+        XCTAssertTrue(surface.enableSetNeedsDisplay)
+        coordinator.setWindowVisible(false)
+        XCTAssertTrue(surface.isPaused)
+    }
+
+    func testHomePowerPolicy() {
+        XCTAssertFalse(HomeRenderPolicy.constrained(lowPower: false, thermal: .fair))
+        XCTAssertTrue(HomeRenderPolicy.constrained(lowPower: false, thermal: .serious))
+        XCTAssertTrue(HomeRenderPolicy.constrained(lowPower: false, thermal: .critical))
+        XCTAssertTrue(HomeRenderPolicy.constrained(lowPower: true, thermal: .nominal))
+        XCTAssertEqual(HomeRenderPolicy(scrolling: true, constrained: false).fps, 0)
+        XCTAssertEqual(HomeRenderPolicy(scrolling: false, constrained: true).fps, 0)
+    }
+
+    @MainActor
+    func testHomeAndSceneUseForecastWeatherAndOriginalCoordinates() {
+        let date = Date(timeIntervalSince1970: 1780329600)
+        let point = HourlyPoint(time: date, temperature: 16, weatherCode: 63, precipitation: 3)
+        let snapshot = makeSnapshot(fetchedAt: date.addingTimeInterval(-1800), hourly: [point])
+        let frame = WeatherSceneFrame(snapshot: snapshot, date: date, timeZone: timeZone, aqi: 150, terrain: nil)
+        XCTAssertEqual(frame.site.latitude, snapshot.location.latitude)
+        XCTAssertEqual(frame.site.longitude, snapshot.location.longitude)
+        XCTAssertEqual(frame.sample.temperature, 16)
+        XCTAssertEqual(frame.state.weatherCode, 63)
+        XCTAssertTrue(frame.state.rainIntensity > 0)
+        XCTAssertNil(frame.state.aqi)
+        XCTAssertFalse(frame.state.isDay)
     }
 
     func testSceneRatePrioritizesMotionAndHonorsPowerLimits() {

@@ -163,6 +163,8 @@ struct SettingsView: View {
     @State private var preferredDomestic: DomesticSourcePreference
     /// 冷启动默认进入纯净实景。
     @AppStorage("zs.weather.stillScene") private var stillScene = false
+    @AppStorage("zs.weather.homeScene") private var homeScene = true
+    @AppStorage("zs.weather.homeFollowEngine") private var homeFollowEngine = false
     @AppStorage("zs.weather.homeDrift") private var homeDrift = false
     @State private var coldStartPure: Bool
     /// 主屏 7 个可排序/隐藏区块（与 CardVisibilityStore 分区管理）。
@@ -339,8 +341,15 @@ struct SettingsView: View {
                 TerrainEnginePicker()
                 TerrainStylePicker()
                 NavigationLink("滚动诊断") { ScrollDiagnosticsView() }
-                Toggle("首页轻微光影动效", isOn: $homeDrift)
-                Toggle("纯净模式静态观景", isOn: $stillScene)
+                Toggle("首页天气实景", isOn: $homeScene)
+                if homeScene {
+                    Toggle("首页跟随观景引擎", isOn: $homeFollowEngine)
+                    Text("默认使用本地分层美术。跟随引擎时，航拍、地形和街区可能联网加载附近地图。滚动、低电量或设备过热时暂停首页动画。")
+                        .font(.footnote).foregroundStyle(Theme.secondaryText)
+                } else {
+                    Toggle("首页轻微光影动效", isOn: $homeDrift)
+                }
+                Toggle("静态观景（含首页）", isOn: $stillScene)
                 Text("暂停云层、雨雪动画和重力感应。仍可拖动视角、切换引擎和查看逐时天气。")
                     .font(.footnote)
                     .foregroundStyle(Theme.secondaryText)

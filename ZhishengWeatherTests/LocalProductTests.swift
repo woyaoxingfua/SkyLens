@@ -7,12 +7,30 @@ final class LocalProductTests: XCTestCase {
     }
 
     func testScrollSampleCountsOnlyLongIntervals() {
-        var s = ScrollSample()
+        var s = ScrollIntervals()
         for value in [8.3, 16.7, 25, 25.2, 50, 90] { s.add(value) }
         XCTAssertEqual(s.count, 6)
         XCTAssertEqual(s.over25, 3)
         XCTAssertEqual(s.over50, 1)
         XCTAssertEqual(s.longest, 90)
+    }
+
+    func testScrollClocksAndPhasesAreIndependent() {
+        var s = ScrollSample()
+        s.tick(now: 1, timestamp: 1, pan: .began)
+        XCTAssertEqual(s.callback.count, 0)
+        s.tick(now: 1.032, timestamp: 1.016, pan: .changed)
+        s.tick(now: 1.040, timestamp: 1.032, pan: .ended)
+        s.tick(now: 1.101, timestamp: 1.064, pan: .possible)
+        XCTAssertEqual(s.callback.count, 3)
+        XCTAssertEqual(s.callback.over25, 2)
+        XCTAssertEqual(s.callback.over50, 1)
+        XCTAssertEqual(s.draggingCount, 1)
+        XCTAssertEqual(s.deceleratingCount, 2)
+        XCTAssertEqual(s.draggingLong, 1)
+        XCTAssertEqual(s.deceleratingLong, 1)
+        XCTAssertEqual(s.display.over25, 1)
+        XCTAssertEqual(s.display.over50, 0)
     }
 
     func testCoordinatesAndPaths() throws {

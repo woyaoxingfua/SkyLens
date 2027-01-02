@@ -87,17 +87,17 @@ static inline float3 dem_natural_albedo(float elevNorm,
                                         float elevMeters,
                                         float slope,
                                         float snowStrength) {
-    // 克制电影级自然色板：低饱和青蓝水岸 → 冷松绿谷地 → 暖苔高地 → 冷灰岩壁 → 素白积雪
-    float3 shore = float3(0.15, 0.23, 0.19);
-    float3 lowland = float3(0.14, 0.22, 0.19);
-    float3 forest = float3(0.11, 0.18, 0.16);
-    float3 highland = float3(0.28, 0.26, 0.23);
+    // 克制电影级自然色板：拉开低海拔明度与冷暖层次（暖灰沙岸 → 柔润橄榄平原 → 深冷松林 → 暖苔高地 → 冷灰岩壁 → 素白积雪）
+    float3 shore = float3(0.24, 0.25, 0.22);
+    float3 lowland = float3(0.19, 0.24, 0.19);
+    float3 forest = float3(0.10, 0.165, 0.155);
+    float3 highland = float3(0.32, 0.28, 0.225);
     float3 rock = float3(0.27, 0.29, 0.33);
     float3 snowCol = float3(0.84, 0.87, 0.92);
 
-    float3 baseCol = mix(shore, lowland, smoothstep(0.0, 0.12, elevNorm));
-    baseCol = mix(baseCol, forest, smoothstep(0.10, 0.44, elevNorm));
-    baseCol = mix(baseCol, highland, smoothstep(0.42, 0.78, elevNorm));
+    float3 baseCol = mix(shore, lowland, smoothstep(0.0, 0.10, elevNorm));
+    baseCol = mix(baseCol, forest, smoothstep(0.08, 0.40, elevNorm));
+    baseCol = mix(baseCol, highland, smoothstep(0.38, 0.76, elevNorm));
 
     // 陡坡暴露冷灰岩壁
     float rockMask = smoothstep(0.14, 0.44, slope);
@@ -178,6 +178,26 @@ fragment float4 dem_terrain_fragment(DEMVaryings in [[stage_in]],
         albedo *= mix(1.0, 0.78, rainWet);
         specularStrength = mix(0.06, 0.26, rainWet) + waterZone * 0.34;
         shininess = mix(18.0, 44.0, rainWet) + waterZone * 38.0;
+
+        // 自然模式下使用平滑双层级等高线 alpha 混合，消除丘陵过渡带（elevSpan ∈ [35, 150]）的硬切换锯齿。
+        float fineInterval = max(2.0, contourInterval * 0.12);
+        float fineScaled = in.elevation / fineInterval;
+        float fineDist = abs(fract(fineScaled - 0.5) - 0.5);
+        float fineFW = fwidth(fineScaled);
+        float fineVis = smoothstep(0.0002, 0.0025, fineFW) * (1.0 - smoothstep(0.14, 0.42, fineFW));
+        float fineLine = (1.0 - smoothstep(0.0, max(fineFW, 0.001) * 1.4, fineDist)) * fineVis;
+
+        float coarseInterval = max(10.0, contourInterval * 0.5);
+        float coarseScaled = in.elevation / coarseInterval;
+        float coarseDist = abs(fract(coarseScaled - 0.5) - 0.5);
+        float coarseFW = fwidth(coarseScaled);
+        float coarseVis = smoothstep(0.0002, 0.0025, coarseFW) * (1.0 - smoothstep(0.14, 0.42, coarseFW));
+        float coarseLine = (1.0 - smoothstep(0.0, max(coarseFW, 0.001) * 1.4, coarseDist)) * coarseVis;
+
+        float plainBlend = smoothstep(0.18, 0.78, plains);
+        float natLine = clamp(mix(coarseLine, fineLine, plainBlend), 0.0, 1.0);
+        float3 natContourTint = mix(float3(0.40, 0.56, 0.70), float3(0.18, 0.24, 0.22), isDay);
+        albedo = mix(albedo, natContourTint, natLine * mix(0.24, 0.12, isDay));
     } else {
         // 白模等高线模式：柔和石膏沙盘 + 清晰抗锯齿主/次等高线
         float3 plasterLow = mix(float3(0.24, 0.27, 0.34), float3(0.72, 0.73, 0.77), isDay);
@@ -195,9 +215,12 @@ fragment float4 dem_terrain_fragment(DEMVaryings in [[stage_in]],
         float majorFW = max(fwidth(majorScaled), 0.001);
         float majorLine = 1.0 - smoothstep(0.0, majorFW * 2.1, majorDist);
 
-        float3 lineColor = mix(float3(0.10, 0.12, 0.18), float3(0.22, 0.24, 0.29), isDay);
-        albedo = mix(albedo, lineColor, minorLine * 0.36 * lineVisibility);
-        albedo = mix(albedo, lineColor, majorLine * 0.68 * lineVisibility);
+        // 夜间白模使用冷银浅灰等高线（略亮于暗石膏底色），提高夜间地形可读性。
+        float3 lineColor = mix(float3(0.68, 0.74, 0.84), float3(0.22, 0.24, 0.29), isDay);
+        float minorWeight = mix(0.32, 0.36, isDay);
+        float majorWeight = mix(0.62, 0.68, isDay);
+        albedo = mix(albedo, lineColor, minorLine * minorWeight * lineVisibility);
+        albedo = mix(albedo, lineColor, majorLine * majorWeight * lineVisibility);
         specularStrength = 0.03;
     }
 
@@ -226,6 +249,12 @@ fragment float4 dem_terrain_fragment(DEMVaryings in [[stage_in]],
     float fogFactor = clamp((distFog * 0.74 + heightFog) * (0.38 + 0.62 * uniforms.fogColorDensity.w), 0.0, 0.92);
 
     // 以视距控制山脊空气透视，保留近景的色差和等高线。
+    // 夜间以坡面朝向和谷地遮蔽区分远近，不改高程几何或等高线。
+    float nightSky = saturate(uniforms.elevationParams.w);
+    float openness = saturate(0.40 + 0.44 * nrm.y + 0.22 * nrm.x + 0.10 * nrm.z);
+    float slopeAccent = smoothstep(0.015, 0.22, in.slope);
+    float lift = (0.28 + 0.72 * elevNorm) * openness + slopeAccent * 0.32;
+    lit += nightSky * (float3(0.042, 0.068, 0.104) + float3(0.105, 0.145, 0.195) * lift);
     float3 finalRGB = mix(lit, uniforms.fogColorDensity.rgb, fogFactor);
     float reliefDepth = smoothstep(0.35, 1.85, dist);
     finalRGB *= 0.88 + 0.16 * reliefDepth;
@@ -235,14 +264,22 @@ fragment float4 dem_terrain_fragment(DEMVaryings in [[stage_in]],
         float w = fwidth(h);
         float delta = abs(fract(h + 0.5) - 0.5);
         float vis = smoothstep(0.0005, 0.003, w) * (1.0 - smoothstep(0.12, 0.40, w));
-        finalRGB *= 1.0 - 0.20 * vis * (1.0 - smoothstep(0.0, max(w, 0.0005), delta));
+        float microMask = vis * (1.0 - smoothstep(0.0, max(w, 0.0005), delta));
+        // 日间压暗刻蚀线，夜间以冷银浅灰微提亮，保持夜视等高线层次清晰。
+        float3 dayGroove = finalRGB * (1.0 - 0.20 * microMask);
+        float3 nightRidge = finalRGB + float3(0.075, 0.09, 0.115) * microMask;
+        finalRGB = mix(nightRidge, dayGroove, isDay);
         finalRGB += (hC - 0.5) * 0.041;
     }
 
-    // 根据观察方向识别远边。旋转 180° 后，原先的远边变成前景。
-    float2 facing = normalize(uniforms.cameraPosStyle.xz);
+    // 根据观察方向识别远边与近边，用径向圆角距离衰减柔和羽化外缘锯齿，同时保持主峰中段锐利。
+    float2 camXZ = uniforms.cameraPosStyle.xz;
+    float2 facing = length(camXZ) > 1e-4 ? normalize(camXZ) : float2(0.0, 1.0);
     float farDepth = -dot(in.worldPos.xz, facing);
-    float squareEdge = max(abs(in.worldPos.x), abs(in.worldPos.z));
-    float alpha = 1.0 - smoothstep(0.78, 1.0, squareEdge) * smoothstep(0.10, 0.66, farDepth);
+    float radialEdge = length(in.worldPos.xz);
+    float farFade = smoothstep(0.74, 1.02, radialEdge) * smoothstep(0.06, 0.62, farDepth);
+    float nearFade = smoothstep(0.76, 1.01, radialEdge) * smoothstep(0.18, 0.78, -farDepth);
+    finalRGB = mix(finalRGB, uniforms.fogColorDensity.rgb, nearFade * 0.72);
+    float alpha = 1.0 - max(farFade, nearFade);
     return float4(finalRGB, alpha);
 }

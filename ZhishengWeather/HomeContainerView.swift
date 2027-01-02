@@ -11,9 +11,30 @@ import CoreSpotlight
 import SwiftUI
 import UIKit
 
+/// 只让背景观察滚动起止，避免随手势反复计算首页卡片。
+@MainActor
+private final class HomeScrollActivity: ObservableObject {
+    @Published private(set) var moving = false
+    private var watcher: Task<Void, Never>?
+
+    func begin(_ scroll: UIScrollView) {
+        watcher?.cancel()
+        moving = true
+        watcher = Task { @MainActor [weak self, weak scroll] in
+            repeat {
+                do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+                guard let scroll, scroll.window != nil,
+                      scroll.isTracking || scroll.isDragging || scroll.isDecelerating else { break }
+            } while !Task.isCancelled
+            if !Task.isCancelled { self?.moving = false }
+        }
+    }
+}
+
 /// Observe the scroll view's own pan so inertial scrolling never becomes a second-floor pull.
 private struct HomePanObserver: UIViewRepresentable {
     let mode: WeatherViewMode
+    let activity: HomeScrollActivity
     let changed: (CGFloat) -> Void
     let ended: (CGFloat) -> Void
     let horizontal: (CGSize) -> Void
@@ -27,16 +48,17 @@ private struct HomePanObserver: UIViewRepresentable {
         var callbacks: HomePanObserver?
         private var eligible = false
         private var meter: CADisplayLink?
-        private var start: CFTimeInterval?
         private var sample = ScrollSample()
         func noteUpdate() {
             if meter != nil { sample.updates += 1 }
+            #if DEBUG
+            if previousTick != nil { debugSample.updates += 1 }
+            #endif
         }
         private func beginMeter() {
             guard meter == nil, ScrollDiagnostics.shared.enabled,
                   callbacks?.mode == .overview || callbacks?.mode == .multiSource else { return }
             sample = ScrollSample()
-            start = nil
             let link = CADisplayLink(target: self, selector: #selector(measure(_:)))
             link.add(to: .main, forMode: .common)
             meter = link
@@ -44,16 +66,14 @@ private struct HomePanObserver: UIViewRepresentable {
         private func finishMeter() {
             meter?.invalidate()
             meter = nil
-            if let mode = callbacks?.mode, sample.count > 0 {
+            if let mode = callbacks?.mode, sample.callback.count > 0 {
                 ScrollDiagnostics.shared.record(sample, mode: mode)
             }
             sample = ScrollSample()
         }
         @objc private func measure(_ link: CADisplayLink) {
             guard let scroll, scroll.isDragging || scroll.isDecelerating else { finishMeter(); return }
-            let now = CACurrentMediaTime()
-            if let start { sample.add((now - start) * 1000) }
-            start = now
+            sample.tick(now: CACurrentMediaTime(), timestamp: link.timestamp, pan: scroll.panGestureRecognizer.state)
         }
 
         #if DEBUG
@@ -61,6 +81,7 @@ private struct HomePanObserver: UIViewRepresentable {
         private var probeLink: CADisplayLink?
         private var previousTick: CFTimeInterval?
         private var intervals: [Double] = []
+        private var debugSample = ScrollSample()
         private static var sampleNumber = 0
 
         @objc private func sampleScroll(_ link: CADisplayLink) {
@@ -71,9 +92,17 @@ private struct HomePanObserver: UIViewRepresentable {
                 let file = FileManager.default.temporaryDirectory
                     .appendingPathComponent("scroll-\(Self.sampleNumber).json")
                 try? JSONEncoder().encode(intervals).write(to: file)
+                let stats = debugSample
+                let details = ["callback25": stats.callback.over25, "callback50": stats.callback.over50,
+                               "drag25": stats.draggingLong, "inertia25": stats.deceleratingLong,
+                               "dragCount": stats.draggingCount, "inertiaCount": stats.deceleratingCount,
+                               "updates": stats.updates, "count": stats.callback.count]
+                try? JSONEncoder().encode(details).write(to: file.appendingPathExtension("stats"))
                 intervals.removeAll(keepingCapacity: true)
                 return
             }
+            if previousTick == nil { debugSample = ScrollSample() }
+            debugSample.tick(now: CACurrentMediaTime(), timestamp: link.timestamp, pan: scroll.panGestureRecognizer.state)
             if let previousTick { intervals.append((link.timestamp - previousTick) * 1000) }
             previousTick = link.timestamp
         }
@@ -107,6 +136,8 @@ private struct HomePanObserver: UIViewRepresentable {
             #if DEBUG
             probeLink?.invalidate()
             probeLink = nil
+            previousTick = nil
+            intervals.removeAll(keepingCapacity: true)
             #endif
             scroll?.panGestureRecognizer.removeTarget(self, action: #selector(track(_:)))
             scroll = nil
@@ -120,6 +151,7 @@ private struct HomePanObserver: UIViewRepresentable {
             let offset = scroll.contentOffset.y + scroll.adjustedContentInset.top
             switch pan.state {
             case .began:
+                callbacks.activity.begin(scroll)
                 beginMeter()
                 eligible = offset <= 1 && pan.velocity(in: window).y > 0
             case .changed:
@@ -140,6 +172,29 @@ private struct HomePanObserver: UIViewRepresentable {
     }
 }
 
+struct HomeForecastSelection {
+    let cityID: String?
+    let latitude: Double
+    let longitude: Double
+    let fetchedAt: Date
+    let date: Date
+
+    init(cityID: String?, snapshot: WeatherSnapshot, date: Date) {
+        self.cityID = cityID
+        latitude = snapshot.location.latitude
+        longitude = snapshot.location.longitude
+        fetchedAt = snapshot.fetchedAt
+        self.date = date
+    }
+
+    func resolve(cityID: String?, snapshot: WeatherSnapshot) -> HourlyPoint? {
+        guard self.cityID == cityID, latitude == snapshot.location.latitude,
+              longitude == snapshot.location.longitude, fetchedAt == snapshot.fetchedAt,
+              (60...86400).contains(date.timeIntervalSince(fetchedAt)) else { return nil }
+        return snapshot.hourly.prefix(24).first { $0.time == date }
+    }
+}
+
 @MainActor
 struct HomeContainerView: View {
 
@@ -150,6 +205,7 @@ struct HomeContainerView: View {
     @State private var navigation: NavigationPath = NavigationPathStore.shared.restore().path
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.weatherTheme) private var theme
 
     @State private var selectedMode: WeatherViewMode = WeatherViewMode.load()
     @StateObject private var attributionCoordinator = SourceAttributionCoordinator()
@@ -181,6 +237,9 @@ struct HomeContainerView: View {
 
     /// 全屏纯净实景开关。
     @State private var isPureScene: Bool
+    @State private var selection: HomeForecastSelection?
+    @State private var activity = HomeScrollActivity()
+    @AppStorage("zs.weather.homeScene") private var homeScene = true
     /// 二段下拉状态。
     @State private var pull = PullProgress()
 
@@ -200,6 +259,9 @@ struct HomeContainerView: View {
                 rootContent
             }
             .navigationBarHidden(true)
+            .onChange(of: activityCity?.id) { _, _ in selection = nil }
+            .onChange(of: lastUpdatedDate) { _, _ in selection = nil }
+            .onChange(of: selectedMode) { _, _ in selection = nil }
             .onChange(of: scenePhase) { _, newPhase in
                 guard newPhase == .background || newPhase == .inactive else { return }
                 NavigationPathStore.shared.save(navigation)
@@ -403,32 +465,51 @@ struct HomeContainerView: View {
     private func sceneRoot(snapshot: WeatherSnapshot,
                            footerText: String,
                            footerHighlighted: Bool) -> some View {
-        ZStack(alignment: .top) {
+        let preview = selection?.resolve(cityID: viewModel.directory.selectedCity?.id, snapshot: snapshot)
+        return ZStack(alignment: .top) {
             if isPureScene {
                 PureWeatherSceneView(snapshot: snapshot,
                                      terrain: viewModel.terrainProfile,
                                      aqi: viewModel.airQuality?.usAqi,
                                      timeZone: viewModel.selectedTimeZone,
+                                     initialDate: preview?.time,
                                      onExit: exitPureScene)
+                    .id(viewModel.directory.selectedCity?.id)
                     .transition(.opacity)
                     .zIndex(3)
             } else {
-                HomeSceneBackdrop(snapshot: snapshot, intensity: 0)
-                homeScroll(snapshot: snapshot,
-                           footerText: footerText,
-                           footerHighlighted: footerHighlighted)
-                    .zIndex(1)
+                if homeScene && selectedMode == .overview && navigation.isEmpty {
+                    HomeWeatherStage(snapshot: snapshot, date: preview?.time ?? snapshot.fetchedAt,
+                                     timeZone: viewModel.selectedTimeZone, aqi: viewModel.airQuality?.usAqi,
+                                     terrain: viewModel.terrainProfile, activity: activity)
+                } else {
+                    HomeSceneBackdrop(snapshot: snapshot, intensity: preview == nil ? 0 : 0.6,
+                                      preview: preview, timeZone: viewModel.selectedTimeZone)
+                }
+                GeometryReader { viewport in
+                    VStack(spacing: 10) {
+                        homeScroll(snapshot: snapshot, viewportHeight: viewport.size.height,
+                                   footerText: footerText, footerHighlighted: footerHighlighted)
+                        bottomDock(preview: preview)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .zIndex(1)
 
-                PullIndicator(progressState: pull)
-                    .zIndex(4)
-
-                bottomDock
-                    .zIndex(5)
+                if scenicDock {
+                    PullIndicator(progressState: pull, isScenic: true)
+                        .weatherTheme(.dark)
+                        .environment(\.colorScheme, .dark)
+                        .zIndex(4)
+                } else {
+                    PullIndicator(progressState: pull, isScenic: false)
+                        .zIndex(4)
+                }
             }
         }
     }
 
-    private func homeScroll(snapshot: WeatherSnapshot,
+    private func homeScroll(snapshot: WeatherSnapshot, viewportHeight: CGFloat,
                             footerText: String,
                             footerHighlighted: Bool) -> some View {
         ScrollView(.vertical, showsIndicators: false) {
@@ -447,20 +528,29 @@ struct HomeContainerView: View {
                 selectedMode: $selectedMode,
                 footerText: footerText,
                 footerHighlighted: footerHighlighted,
-                onOpenPure: enterPureScene
+                onOpenPure: enterPureScene,
+                viewportHeight: viewportHeight,
+                previewDate: Binding(get: {
+                    selection?.resolve(cityID: viewModel.directory.selectedCity?.id, snapshot: snapshot)?.time
+                }, set: { date in
+                    selection = date.map {
+                        HomeForecastSelection(cityID: viewModel.directory.selectedCity?.id, snapshot: snapshot, date: $0)
+                    }
+                })
             )
             .padding(.horizontal, 18)
             .padding(.top, 8)
-            .padding(.bottom, 128)
-            .background(HomePanObserver(mode: selectedMode, changed: updatePull, ended: endPull, horizontal: swipeCity))
-        }
-        .overlay(alignment: .bottom) {
-            LinearGradient(colors: [.clear, Theme.background.opacity(0.85)],
-                           startPoint: .top, endPoint: .bottom)
-                .frame(height: 64)
-                .allowsHitTesting(false)
+            .padding(.bottom, 20)
+            .background(HomePanObserver(mode: selectedMode, activity: activity, changed: updatePull, ended: endPull, horizontal: swipeCity))
         }
         .clipped()
+        .mask(
+            VStack(spacing: 0) {
+                Color.black
+                LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 18)
+            }
+        )
         .id(selectedMode)
         .accessibilityIdentifier("home.scroll")
         .onDisappear { resetPull() }
@@ -528,27 +618,79 @@ struct HomeContainerView: View {
 
     // MARK: - 底部极简悬浮 Dock
 
-    private var bottomDock: some View {
-        VStack {
-            Spacer(minLength: 0)
+    private var scenicDock: Bool { homeScene && selectedMode == .overview }
+    private var dockAccent: Color { scenicDock ? Color(red: 0.64, green: 0.89, blue: 1) : theme.accent }
+    private var dockSurface: Color {
+        scenicDock ? Color(red: 0.025, green: 0.084, blue: 0.15).opacity(0.89) : theme.surface
+    }
+
+    private func bottomDock(preview: HourlyPoint?) -> some View {
+        VStack(spacing: 8) {
+            if let point = preview {
+                HStack(spacing: 12) {
+                    Button(action: enterPureScene) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("预报 · " + WeatherTimeFormatter.string(from: point.time, format: "M月d日 HH:mm", timeZone: viewModel.selectedTimeZone))
+                                .font(.caption2)
+                            Text("\(PureWeatherSceneView.temperatureText(point.temperature))  \(WMOCodeMapper.description(for: point.weatherCode))  ›")
+                                .font(.subheadline.bold())
+                            if let precipitation = PureWeatherSceneView.precipitationText(point) {
+                                Text(precipitation).font(.caption2)
+                            }
+                        }
+                        .frame(minHeight: 40)
+                    }
+                    .accessibilityIdentifier("home.preview")
+                    Spacer(minLength: 0)
+                    Button("回到现在") { selection = nil }
+                        .font(.subheadline)
+                        .frame(minHeight: 40)
+                        .foregroundStyle(dockAccent)
+                        .accessibilityIdentifier("home.now")
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 3)
+                .foregroundStyle(scenicDock ? Color.white : theme.primaryText)
+                .background {
+                    if scenicDock {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 16, style: .continuous).fill(.ultraThinMaterial)
+                            RoundedRectangle(cornerRadius: 16, style: .continuous).fill(dockSurface.opacity(0.76))
+                        }
+                        .environment(\.colorScheme, .dark)
+                    } else {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 16, style: .continuous).fill(.ultraThinMaterial)
+                            RoundedRectangle(cornerRadius: 16, style: .continuous).fill(dockSurface.opacity(0.84))
+                        }
+                    }
+                }
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .stroke((scenicDock ? Color.white : theme.primaryText).opacity(0.18), lineWidth: 0.7)
+                )
+                .shadow(color: .black.opacity(0.16), radius: 10, y: 3)
+                .padding(.horizontal, 16)
+            }
             HStack(spacing: 2) {
                 dockModeButton(.overview)
                 dockModeButton(.multiSource)
                 dockModeButton(.radar)
                 dockModeButton(.pro)
                 Rectangle()
-                    .fill(Theme.secondaryText.opacity(0.25))
+                    .fill((scenicDock ? Color.white : theme.secondaryText).opacity(0.30))
                     .frame(width: 0.5, height: 18)
                     .padding(.horizontal, 4)
                 Button(action: enterPureScene) {
                     VStack(spacing: 2) {
                         Image(systemName: "sparkles")
-                            .font(.system(size: 13, weight: .semibold))
+                            .font(.system(size: 15, weight: .semibold))
                         Text("纯净")
-                            .font(.system(size: 9, weight: .medium))
+                            .font(.system(size: 10, weight: .medium))
                     }
-                    .foregroundStyle(Theme.accent)
-                    .frame(width: 46, height: 38)
+                    .foregroundStyle(dockAccent)
+                    .frame(minWidth: 44, maxWidth: 57, minHeight: 44)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("进入纯净实景天气")
@@ -556,14 +698,28 @@ struct HomeContainerView: View {
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 6)
-            .background(Theme.surface.opacity(0.96), in: Capsule(style: .continuous))
+            .background {
+                let shape = Capsule(style: .continuous)
+                if scenicDock {
+                    ZStack {
+                        shape.fill(.ultraThinMaterial)
+                        shape.fill(dockSurface.opacity(0.76))
+                    }
+                    .environment(\.colorScheme, .dark)
+                } else {
+                    ZStack {
+                        shape.fill(.ultraThinMaterial)
+                        shape.fill(dockSurface.opacity(0.84))
+                    }
+                }
+            }
             .overlay(
                 Capsule(style: .continuous)
-                    .stroke(Theme.primaryText.opacity(0.12), lineWidth: 0.8)
+                    .stroke((scenicDock ? Color.white : theme.primaryText).opacity(0.22), lineWidth: 0.8)
             )
-            .padding(.bottom, 10)
+            .padding(.bottom, 6)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .frame(maxWidth: .infinity)
     }
 
     private func dockModeButton(_ mode: WeatherViewMode) -> some View {
@@ -575,14 +731,14 @@ struct HomeContainerView: View {
         } label: {
             VStack(spacing: 2) {
                 Image(systemName: mode.symbolName)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 15, weight: .semibold))
                 Text(mode.title)
-                    .font(.system(size: 9, weight: selected ? .semibold : .medium))
+                    .font(.system(size: 10, weight: selected ? .semibold : .medium))
             }
-            .foregroundStyle(selected ? Theme.accent : Theme.secondaryText)
-            .frame(width: 46, height: 38)
+            .foregroundStyle(selected ? dockAccent : (scenicDock ? Color.white.opacity(0.86) : theme.secondaryText))
+            .frame(minWidth: 44, maxWidth: 57, minHeight: 44)
             .background(
-                selected ? Theme.accent.opacity(0.14) : Color.clear,
+                selected ? dockAccent.opacity(0.14) : Color.clear,
                 in: RoundedRectangle(cornerRadius: 14, style: .continuous)
             )
         }
@@ -598,10 +754,10 @@ struct HomeContainerView: View {
         VStack(spacing: 14) {
             ProgressView()
                 .progressViewStyle(.circular)
-                .tint(Theme.accent)
+                .tint(theme.accent)
             Text("正在定位并获取天气…")
                 .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(Theme.secondaryText)
+                .foregroundStyle(theme.secondaryText)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -610,23 +766,23 @@ struct HomeContainerView: View {
         VStack(spacing: 14) {
             Image(systemName: "wifi.exclamationmark")
                 .font(.system(size: 38))
-                .foregroundStyle(Theme.secondaryText)
+                .foregroundStyle(theme.secondaryText)
             Text("暂无天气数据")
                 .font(.system(size: 20, weight: .semibold))
-                .foregroundStyle(Theme.primaryText)
+                .foregroundStyle(theme.primaryText)
             Text(message)
                 .font(.system(size: 12))
-                .foregroundStyle(Theme.secondaryText)
+                .foregroundStyle(theme.secondaryText)
                 .multilineTextAlignment(.center)
             Button {
                 Task { await viewModel.refresh() }
             } label: {
                 Text("重试")
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(Theme.background)
+                    .foregroundStyle(theme.background)
                     .padding(.horizontal, 20)
                     .padding(.vertical, 10)
-                    .background(Theme.accent, in: Capsule())
+                    .background(theme.accent, in: Capsule())
             }
         }
         .padding(24)
@@ -700,21 +856,108 @@ struct HomeContainerView: View {
     }
 }
 
-// MARK: - 主屏下层实景背景（常规模式收敛、深拉时渐显并微幅放大）
+@MainActor
+private final class SceneFrameCache {
+    struct Key: Equatable {
+        let snapshot: WeatherSnapshot
+        let date: Date
+        let timeZoneID: String
+        let aqi: Int?
+        let terrain: TerrainProfile?
+    }
+
+    private var cachedKey: Key?
+    private var cachedFrame: WeatherSceneFrame?
+
+    func resolve(key: Key, build: () -> WeatherSceneFrame) -> WeatherSceneFrame {
+        if let cachedFrame, cachedKey == key {
+            return cachedFrame
+        }
+        let next = build()
+        cachedKey = key
+        cachedFrame = next
+        return next
+    }
+}
+
+@MainActor
+private struct HomeWeatherStage: View {
+    let snapshot: WeatherSnapshot
+    let date: Date
+    let timeZone: TimeZone
+    let aqi: Int?
+    let terrain: TerrainProfile?
+    @ObservedObject var activity: HomeScrollActivity
+    @Environment(\.weatherTheme) private var theme
+    @Environment(\.scenePhase) private var phase
+    @AppStorage("zs.weather.homeFollowEngine") private var follow = false
+    @State private var constrained = Self.isConstrained
+    /// 轻量缓存天文 + 逐小时采样结果，避免滚动切换 activity.moving 时反复重算。
+    @State private var frameCache = SceneFrameCache()
+
+    private static var isConstrained: Bool {
+        let info = ProcessInfo.processInfo
+        return HomeRenderPolicy.constrained(lowPower: info.isLowPowerModeEnabled, thermal: info.thermalState)
+    }
+
+    var body: some View {
+        let key = SceneFrameCache.Key(snapshot: snapshot,
+                                      date: date,
+                                      timeZoneID: timeZone.identifier,
+                                      aqi: aqi,
+                                      terrain: terrain)
+        let frame = frameCache.resolve(key: key) {
+            WeatherSceneFrame(snapshot: snapshot, date: date, timeZone: timeZone, aqi: aqi, terrain: terrain)
+        }
+        ZStack {
+            theme.background
+            if phase == .active {
+                PureWeatherStageView(site: frame.site, state: frame.state, previewMode: follow ? nil : .b)
+                    .environment(\.homeRenderPolicy, HomeRenderPolicy(scrolling: activity.moving, constrained: constrained))
+                    .accessibilityHidden(true)
+                LinearGradient(stops: [
+                    .init(color: Color(red: 0.02, green: 0.07, blue: 0.14).opacity(0.45), location: 0),
+                    .init(color: .black.opacity(0.19), location: 0.36),
+                    .init(color: .clear, location: 0.62),
+                    .init(color: .black.opacity(0.14), location: 1)
+                ], startPoint: .top, endPoint: .bottom)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
+            constrained = Self.isConstrained
+        }
+        .onReceive(NotificationCenter.default.publisher(for: ProcessInfo.thermalStateDidChangeNotification)) { _ in
+            constrained = Self.isConstrained
+        }
+        .onChange(of: phase) { _, _ in constrained = Self.isConstrained }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+    }
+}
+
+// MARK: - 轻量渐变背景
 
 @MainActor
 private struct HomeSceneBackdrop: View {
 
     let snapshot: WeatherSnapshot?
     let intensity: CGFloat
+    var preview: HourlyPoint? = nil
+    var timeZone: TimeZone = .current
     @Environment(\.weatherTheme) private var theme
     @AppStorage("zs.weather.homeDrift") private var drift = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var phase
 
     private var palette: [Color] {
-        let code = snapshot?.weatherCode ?? 0
-        if snapshot?.isDay == false {
+        let code = preview?.weatherCode ?? snapshot?.weatherCode ?? 0
+        let daylight: Bool
+        if let preview, let snapshot {
+            daylight = PureWeatherSceneView.skyState(snapshot: snapshot, date: preview.time, timeZone: timeZone).isDaylight
+        } else {
+            daylight = snapshot?.isDay ?? true
+        }
+        if !daylight {
             return [Color(red: 0.035, green: 0.06, blue: 0.16), .indigo.opacity(0.6), .black]
         }
         if code >= 45 { return [.indigo, .gray, .cyan.opacity(0.45)] }
@@ -754,9 +997,17 @@ private struct HomeLightDrift: View {
 
 private struct PullIndicator: View {
     let progressState: PullProgress
+    var isScenic: Bool = false
+    @Environment(\.weatherTheme) private var theme
     private var pullStage: Int { progressState.stage }
     private var pullDistance: CGFloat { progressState.distance }
     private var pullDeepArmed: Bool { pullStage == 2 }
+    private var indicatorAccent: Color {
+        isScenic ? Color(red: 0.64, green: 0.89, blue: 1) : theme.accent
+    }
+    private var indicatorText: Color {
+        isScenic ? .white : theme.primaryText
+    }
     private var pullLabel: String {
         if pullDeepArmed {
             return "松开进入纯净天气"
@@ -791,22 +1042,36 @@ private struct PullIndicator: View {
                             .font(.system(size: 12, weight: .semibold))
                     }
                     .foregroundStyle(isDeep || pullDistance >= HomeDisplayPreferences.refreshPullThreshold
-                                     ? Theme.accent : Theme.primaryText)
+                                     ? indicatorAccent : indicatorText)
                     Capsule(style: .continuous)
-                        .fill(Theme.primaryText.opacity(0.12))
+                        .fill(indicatorText.opacity(0.14))
                         .frame(width: 96, height: 3)
                         .overlay(alignment: .leading) {
                             Capsule(style: .continuous)
-                                .fill(isDeep ? Theme.accent : Theme.primaryText.opacity(0.55))
+                                .fill(isDeep ? indicatorAccent : indicatorText.opacity(0.58))
                                 .frame(width: 96 * progress, height: 3)
                         }
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
-                .background(Theme.surface.opacity(0.96), in: Capsule(style: .continuous))
+                .background {
+                    let shape = Capsule(style: .continuous)
+                    if isScenic {
+                        ZStack {
+                            shape.fill(.ultraThinMaterial)
+                            shape.fill(Color(red: 0.025, green: 0.084, blue: 0.15).opacity(0.72))
+                        }
+                        .environment(\.colorScheme, .dark)
+                    } else {
+                        ZStack {
+                            shape.fill(.ultraThinMaterial)
+                            shape.fill(theme.surface.opacity(0.88))
+                        }
+                    }
+                }
                 .overlay(
                     Capsule(style: .continuous)
-                        .stroke(isDeep ? Theme.accent.opacity(0.45) : Theme.primaryText.opacity(0.14),
+                        .stroke(isDeep ? indicatorAccent.opacity(0.55) : indicatorText.opacity(isScenic ? 0.22 : 0.14),
                                 lineWidth: 0.9)
                 )
                 .scaleEffect(isDeep ? 1.05 : 1.0)

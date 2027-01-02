@@ -34,6 +34,8 @@ struct DailyForecastRow: View {
     /// 本行展开态（逐行独立，AC-A2-16）。
     @State private var expanded: Bool = false
 
+    @Environment(\.weatherTheme) private var theme
+
     /// 日期标签列固定宽度（与父层保持一致，iPhone SE 375pt 不溢出）。
     private let dateColumnWidth: CGFloat = 64
 
@@ -62,14 +64,14 @@ struct DailyForecastRow: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(primaryLabel(for: day))
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(Theme.primaryText)
+                    .foregroundStyle(theme.primaryText)
                     .lineLimit(1)
                 // D-4：按本行时区渲染日期（跨日边界需与城市时区一致）。
                 Text(WeatherTimeFormatter.string(from: day.date,
                                                  format: "M月d日",
                                                  timeZone: timeZone))
                     .font(.system(size: Theme.FontSize.caption))
-                    .foregroundStyle(Theme.secondaryText)
+                    .foregroundStyle(theme.secondaryText)
                     .lineLimit(1)
             }
             .frame(width: dateColumnWidth, alignment: .leading)
@@ -78,7 +80,7 @@ struct DailyForecastRow: View {
 
             Text(WMOCodeMapper.description(for: day.weatherCode))
                 .font(.system(size: Theme.FontSize.caption))
-                .foregroundStyle(Theme.primaryText)
+                .foregroundStyle(theme.primaryText)
                 .lineLimit(1)
                 .layoutPriority(-1)
 
@@ -92,14 +94,14 @@ struct DailyForecastRow: View {
                 .font(.system(size: Theme.FontSize.caption,
                               weight: (day.precipitationProbability ?? 0) >= 50 ? .semibold : .regular))
                 .foregroundStyle((day.precipitationProbability ?? 0) >= 20
-                                 ? Color(red: 0.22, green: 0.60, blue: 0.96)
-                                 : Theme.secondaryText.opacity(0.65))
+                                 ? theme.accent
+                                 : theme.secondaryText.opacity(0.65))
                 .monospacedDigit()
                 .lineLimit(1)
 
             Text(temperatureText(for: day))
                 .font(.system(size: Theme.FontSize.caption, weight: .semibold))
-                .foregroundStyle(Theme.primaryText)
+                .foregroundStyle(theme.primaryText)
                 .monospacedDigit()
                 .frame(minWidth: 56, alignment: .trailing)
         }
@@ -115,7 +117,7 @@ struct DailyForecastRow: View {
         let segmentWidth = max(6, barWidth * CGFloat(upper - lower))
         return ZStack(alignment: .leading) {
                 Capsule(style: .continuous)
-                    .fill(Theme.divider.opacity(0.55))
+                    .fill(theme.divider.opacity(0.55))
                 Capsule(style: .continuous)
                     .fill(
                         LinearGradient(
@@ -184,11 +186,11 @@ struct DailyForecastRow: View {
         HStack(spacing: 6) {
             Image(systemName: icon)
                 .font(.system(size: 11))
-                .foregroundStyle(Theme.accentSecondary)
+                .foregroundStyle(theme.accentSecondary)
                 .frame(width: 16)
             Text(text)
                 .font(.system(size: Theme.FontSize.caption))
-                .foregroundStyle(Theme.secondaryText)
+                .foregroundStyle(theme.secondaryText)
         }
     }
 

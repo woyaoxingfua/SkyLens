@@ -49,15 +49,23 @@ struct DaylightCard: View {
     /// 城市时区（上屏按城市时区渲染绝对时刻）。
     let timeZone: TimeZone
 
+    @Environment(\.weatherTheme) private var theme
+
     /// 「满日」判据（秒）：≥ 23:59:59 视为极昼（服务端偶尔返回 86399 而非 86400）。
     private static let fullDaySeconds: Double = 86_399
 
     var body: some View {
+        // 将昼长、距日落倒计时与日出日落统一收进同一张玻璃卡，保证晴空/雪景高光背景下的可读性。
         VStack(alignment: .leading, spacing: 8) {
             headline
+            if effectiveSunset != nil || effectiveSunrise != nil {
+                Divider()
+                    .overlay(theme.divider.opacity(0.45))
+            }
             sunsetRow
             riseSetRow
         }
+        .weatherGlassCard(cornerRadius: 20, padding: 14)
     }
 
     // MARK: - 取值阶梯（overlay 优先，缺则退回主源/派生）
@@ -98,17 +106,16 @@ struct DaylightCard: View {
             Image(systemName: "sun.max")
                 .font(.system(size: 30))
                 .symbolRenderingMode(.hierarchical)
-                .foregroundStyle(Theme.accent)
+                .foregroundStyle(theme.accent)
                 .frame(width: 40)
             VStack(alignment: .leading, spacing: 2) {
                 Text("昼夜")
                     .font(.system(size: Theme.FontSize.metric, weight: .semibold))
-                    .foregroundStyle(Theme.primaryText)
+                    .foregroundStyle(theme.primaryText)
                 daylightLine
             }
             Spacer(minLength: 0)
         }
-        .weatherGlassCard(cornerRadius: 20, padding: 14)
     }
 
     /// 昼长行：极昼/极夜 → 如实文案；否则 → 「昼长 X 小时 Y 分」。
@@ -120,16 +127,16 @@ struct DaylightCard: View {
                 if let polarText {
                     Text(polarText)
                         .font(.system(size: Theme.FontSize.caption))
-                        .foregroundStyle(Theme.secondaryText)
+                        .foregroundStyle(theme.secondaryText)
                 } else if let daylight {
                     Text("昼长 \(DurationFormatter.hoursMinutesText(fromSeconds: daylight.seconds))")
                         .font(.system(size: Theme.FontSize.caption))
-                        .foregroundStyle(Theme.secondaryText)
+                        .foregroundStyle(theme.secondaryText)
                 }
                 if daylight?.isFromSecondSource == true {
                     Text("来自 sunrise-sunset.org")
                         .font(.system(size: 11))
-                        .foregroundStyle(Theme.accentSecondary)
+                        .foregroundStyle(theme.accentSecondary)
                 }
             }
         }
@@ -162,7 +169,7 @@ struct DaylightCard: View {
                 }
             }
             .font(.system(size: Theme.FontSize.caption))
-            .foregroundStyle(Theme.secondaryText)
+            .foregroundStyle(theme.secondaryText)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -175,11 +182,11 @@ struct DaylightCard: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("日出 \(timeText(sunrise))")
                         .font(.system(size: Theme.FontSize.caption))
-                        .foregroundStyle(Theme.secondaryText)
+                        .foregroundStyle(theme.secondaryText)
                     if provenanceLabel(for: .sunrise) {
                         Text("来自 sunrise-sunset.org")
                             .font(.system(size: 11))
-                            .foregroundStyle(Theme.accentSecondary)
+                            .foregroundStyle(theme.accentSecondary)
                     }
                 }
             }
@@ -187,11 +194,11 @@ struct DaylightCard: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("日落 \(timeText(sunset))")
                         .font(.system(size: Theme.FontSize.caption))
-                        .foregroundStyle(Theme.secondaryText)
+                        .foregroundStyle(theme.secondaryText)
                     if provenanceLabel(for: .sunset) {
                         Text("来自 sunrise-sunset.org")
                             .font(.system(size: 11))
-                            .foregroundStyle(Theme.accentSecondary)
+                            .foregroundStyle(theme.accentSecondary)
                     }
                 }
             }

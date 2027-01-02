@@ -49,6 +49,8 @@ struct HourlyWindChart: View {
     /// 时间渲染时区（D-4：选中城市时区；缺省设备时区）。
     var timeZone: TimeZone = .current
 
+    @Environment(\.weatherTheme) private var theme
+
     /// 同列两根柱各自的宽度占列宽的比例（上限 0.4：同列两柱之间、相邻列之间都留白）。
     private static let multiBarWidthRatio: CGFloat = 0.38
     /// 同列两根柱的间距（pt）。
@@ -86,19 +88,19 @@ struct HourlyWindChart: View {
             HStack(spacing: 6) {
                 Image(systemName: "wind")
                     .font(.system(size: 13))
-                    .foregroundStyle(Theme.accent)
+                    .foregroundStyle(theme.accent)
                 Text("风力")
                     .font(.system(size: Theme.FontSize.sectionTitle, weight: .semibold))
-                    .foregroundStyle(Theme.primaryText)
+                    .foregroundStyle(theme.primaryText)
                 Spacer(minLength: 8)
                 // 单位符号来自既有 UnitPreference（AC-C5），随设置页切换。
                 Text("单位 \(UnitPreference.windSpeedSymbol())")
                     .font(.system(size: Theme.FontSize.footnote))
-                    .foregroundStyle(Theme.secondaryText)
+                    .foregroundStyle(theme.secondaryText)
             }
             Text("未来 \(points.count) 小时 · 实心＝平均风速 · 空心＝阵风（同标尺）")
                 .font(.system(size: Theme.FontSize.footnote))
-                .foregroundStyle(Theme.secondaryText)
+                .foregroundStyle(theme.secondaryText)
         }
     }
 
@@ -106,8 +108,8 @@ struct HourlyWindChart: View {
 
     private var plot: some View {
         let peak = Self.scalePeak(points)
-        let speedColor = Theme.accent
-        let gustColor = Theme.accentSecondary
+        let speedColor = theme.accent
+        let gustColor = theme.accentSecondary
         let direction = points.contains { $0.windDirection != nil }
         return Canvas { context, size in
             let h = HourlySeriesChartLayout.plotHeight
@@ -139,7 +141,7 @@ struct HourlyWindChart: View {
         }
         .frame(height: HourlySeriesChartLayout.plotHeight + (direction ? 24 : 0))
         .background(alignment: .top) {
-            RoundedRectangle(cornerRadius: 6).fill(Theme.divider.opacity(0.12))
+            RoundedRectangle(cornerRadius: 6).fill(theme.divider.opacity(0.12))
                 .frame(height: HourlySeriesChartLayout.plotHeight)
         }
         .accessibilityLabel(direction ? "逐时风速、阵风和风向" : "逐时风速和阵风")
@@ -159,12 +161,12 @@ struct HourlyWindChart: View {
             if let peak = peakValue(\.windSpeed) {
                 Text("峰值 平均风速 \(valueText(peak.metersPerSecond))（\(hourText(peak.time))）")
                     .font(.system(size: Theme.FontSize.footnote))
-                    .foregroundStyle(Theme.secondaryText)
+                    .foregroundStyle(theme.secondaryText)
             }
             if let peak = peakValue(\.windGusts) {
                 Text("峰值 阵风 \(valueText(peak.metersPerSecond))（\(hourText(peak.time))）")
                     .font(.system(size: Theme.FontSize.footnote))
-                    .foregroundStyle(Theme.secondaryText)
+                    .foregroundStyle(theme.secondaryText)
             }
             // P2 · AC-B17b：逐时风向已接入（`hourlyFields` 追加 `wind_direction_10m`，
             // 探针实测 72 条 / 0 null / 6~360°）。此处给出**读图约定**与**峰值时刻的方位**。
@@ -173,11 +175,11 @@ struct HourlyWindChart: View {
             if peakWindDirectionText != nil {
                 Text("箭头 = 风的去向（风向为来向）")
                     .font(.system(size: Theme.FontSize.footnote))
-                    .foregroundStyle(Theme.secondaryText)
+                    .foregroundStyle(theme.secondaryText)
                 if let direction = peakWindDirectionText {
                     Text(direction)
                         .font(.system(size: Theme.FontSize.footnote))
-                        .foregroundStyle(Theme.secondaryText)
+                        .foregroundStyle(theme.secondaryText)
                 }
             }
         }

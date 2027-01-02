@@ -94,12 +94,14 @@ struct HourlySeriesAxisRow: View {
     /// 轴标签（与绘图区列等长同序，空串 = 不标注）。
     let labels: [String]
 
+    @Environment(\.weatherTheme) private var theme
+
     var body: some View {
         HStack(spacing: 0) {
             ForEach(Array(labels.enumerated()), id: \.offset) { _, label in
                 Text(label)
                     .font(.system(size: 9))
-                    .foregroundStyle(Theme.secondaryText)
+                    .foregroundStyle(theme.secondaryText)
                     .lineLimit(1)
                     .fixedSize()
                     .frame(maxWidth: .infinity)

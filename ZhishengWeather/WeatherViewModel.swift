@@ -40,6 +40,9 @@ final class WeatherViewModel {
     #if DEBUG
     func showFixture() {
         terrainProfile = WeatherFixture.terrain
+        let fixtureAir = WeatherFixture.airQuality
+        airQuality = fixtureAir
+        airState = fixtureAir == nil ? .idle : .loaded
         if WeatherFixture.showSources, let bundle = WeatherFixture.sourceBundle() {
             resolvedBundle = bundle
             state = .loaded(bundle.snapshot)
@@ -242,7 +245,7 @@ final class WeatherViewModel {
         guard let selectedCity = directory.selectedCity else {
             return (location.latitude, location.longitude)
         }
-        let useResolved = selectedCity.isCurrentLocation && !location.isFallback
+        let useResolved = selectedCity.isCurrentLocation && !location.isFallback && selectedCity.matches(location)
         return useResolved
             ? (location.latitude, location.longitude)
             : (selectedCity.latitude, selectedCity.longitude)
@@ -337,7 +340,7 @@ final class WeatherViewModel {
         }
 
         // 冷启动预填缓存，避免无网络时白屏（原有逻辑保留）。
-        if let cached = store.loadSnapshot() {
+        if let cached = store.loadSnapshot(), directory.selectedCity?.matches(cached.location) == true {
             self.state = .loaded(cached)
             self.location = cached.location
             // 同步给实时活动管理器缓存：即使冷启动离线立即打开开关，也有真实数据可展示。
@@ -407,7 +410,55 @@ final class WeatherViewModel {
     }
 
     /// 一次实际取数。`skipLocation == true` 时沿用当前选中城市/已有定位结果。
+    private var requestVersion: UInt64 = 0
+
+    private func matchingCache() -> WeatherSnapshot? {
+        guard let city = directory.selectedCity,
+              let snapshot = snapshotsByCity[city.id] ?? store.loadSnapshot(),
+              city.matches(snapshot.location) else { return nil }
+        return snapshot
+    }
+
+    private func resetSceneIfNeeded(for city: City) {
+        if city.id.hasPrefix("pin:") { locationNotice = nil }
+        if case .loaded(let snapshot) = state, city.matches(snapshot.location) { return }
+        terrainTask?.cancel()
+        terrainProfile = nil
+        resolvedBundle = nil
+        if let cached = matchingCache() { state = .loaded(cached) }
+        else { state = .loading }
+    }
+
+    func useDeviceLocation() async -> String? {
+        let version = requestVersion
+        let provider = LocationProvider()
+        let resolved = await provider.requestLocation()
+        guard version == requestVersion, !Task.isCancelled else { return nil }
+        guard !resolved.isFallback else {
+            return FaultDomain.classify(locationOutcome: provider.lastOutcome)
+                .map { FaultDomain.message(for: $0) } ?? "未取得定位，请重试或在地图上选点。"
+        }
+        location = resolved
+        locationNotice = nil
+        let oldSelection = directory.selectedID
+        let oldLocation = directory.cities.first(where: { $0.isCurrentLocation })
+        if directory.upsertCurrentLocation(resolved, explicit: true) {
+            saveCitiesQuietly()
+            if oldSelection != directory.selectedID { saveSelectedCityIDQuietly() }
+            if let oldLocation { snapshotsByCity.removeValue(forKey: oldLocation.id) }
+        }
+        guard let current = directory.cities.first(where: { $0.isCurrentLocation }) else { return nil }
+        if directory.selectedID == current.id {
+            await requestRefresh(.configuration)
+        } else {
+            await select(current.id)
+        }
+        return nil
+    }
+
     private func performRefresh(skipLocation: Bool) async {
+        requestVersion &+= 1
+        let version = requestVersion
 
         // 仅在「确实没有任何可展示内容」时才切回 loading。
         // state 为 .loaded 或缓存非空时都必须保留当前内容，否则下拉刷新会先闪一下
@@ -428,14 +479,15 @@ final class WeatherViewModel {
         let selectedCity: City
         let latitude: Double
         let longitude: Double
-        if skipLocation {
+        if skipLocation || directory.selectedCity?.id.hasPrefix("pin:") == true {
             guard let city = directory.selectedCity else { return }
             selectedCity = city
-            let useResolved = city.isCurrentLocation && !location.isFallback
+            let useResolved = city.isCurrentLocation && !location.isFallback && city.matches(location)
             latitude = useResolved ? location.latitude : city.latitude
             longitude = useResolved ? location.longitude : city.longitude
         } else {
             let resolved = await locationProvider.requestLocation()
+            guard version == requestVersion else { return }
             location = resolved
             // 本轮：定位权限被拒 / 受限不再静默（未作答 / 单次失败仍静默回落默认城市，不打扰用户）。
             // 裁定与文案都在 Core 纯逻辑里（可单测），这里只做投影。
@@ -454,9 +506,8 @@ final class WeatherViewModel {
                     }
                     if let previousCurrentID,
                        let newCurrentID = directory.cities.first(where: { $0.isCurrentLocation })?.id,
-                       previousCurrentID != newCurrentID,
-                       let cached = snapshotsByCity.removeValue(forKey: previousCurrentID) {
-                        snapshotsByCity[newCurrentID] = cached
+                       previousCurrentID != newCurrentID || snapshotsByCity[previousCurrentID]?.location != resolved {
+                        snapshotsByCity.removeValue(forKey: previousCurrentID)
                     }
                 }
             }
@@ -473,6 +524,7 @@ final class WeatherViewModel {
             longitude = useResolved ? resolved.longitude : city.longitude
         }
 
+        resetSceneIfNeeded(for: selectedCity)
         do {
             // 诊断：主天气链路上报 —— 尝试在请求前打点，成败在各自分支打点（纯追加，
             // 不改失败隔离；记录器绝不向本方法抛错）。
@@ -482,7 +534,7 @@ final class WeatherViewModel {
             let bundle = try await resolvePrimaryBundle(city: selectedCity, latitude: latitude,
                                                         longitude: longitude, now: now)
             await LinkHealthRecorder.shared.recordSuccess(.forecast, at: Date())
-            guard directory.selectedID == selectedCity.id, revision == credentialStore.revision else { return }
+            guard version == requestVersion, directory.selectedID == selectedCity.id, revision == credentialStore.revision else { return }
             var snapshot = bundle.snapshot
             snapshot.location = selectedCity.locationInfo
             resolvedBundle = bundle
@@ -531,7 +583,7 @@ final class WeatherViewModel {
             scheduleUmbrellaReminderIfNeeded(for: snapshot, city: selectedCity)
             // 过期丢弃（P1-A）：刷新期间用户若切换城市，当前结果已非选中城市，丢弃不应用，
             // 避免把旧城市的快照覆盖到新选中的界面。
-            guard directory.selectedID == selectedCity.id else { return }
+            guard version == requestVersion, directory.selectedID == selectedCity.id else { return }
             state = .loaded(snapshot)
             scheduleTerrain(for: snapshot, city: selectedCity, now: now)
             // 取数成功 → 把真实数据推进正在进行的实时活动（仅更新，不启动）。
@@ -540,7 +592,8 @@ final class WeatherViewModel {
         } catch {
             await LinkHealthRecorder.shared.recordFailure(.forecast, at: Date(),
                                                           message: Self.message(for: error))
-            let cached = store.loadSnapshot()
+            guard version == requestVersion, directory.selectedID == selectedCity.id else { return }
+            let cached = matchingCache()
             state = .failed(cached: cached, message: Self.message(for: error))
         }
     }
@@ -595,7 +648,8 @@ final class WeatherViewModel {
             let elevation = try? await terrainService.fetch(latitude: latitude,
                                                             longitude: longitude,
                                                             now: now)
-            guard let self, !Task.isCancelled, self.directory.selectedID == city.id else { return }
+            guard let self, !Task.isCancelled, self.directory.selectedID == city.id,
+                  self.directory.selectedCity?.matches(snapshot.location) == true else { return }
             let isCoastal = MarineEndpoint.requestEligibility(latitude: latitude,
                                                               longitude: longitude)
             let profile = TerrainProfileEngine.profile(
@@ -644,7 +698,7 @@ final class WeatherViewModel {
     // MARK: - 城市动作（F-B 新增）
 
     /// 切换选中城市（AC-B12 / F-B-7）。
-    /// 立即落盘选中 id，**保留当前展示内容（禁全屏 loading）**；
+    /// 立即落盘选中 id，仅保留同一坐标的展示内容；
     /// 取数失败 → 回退选中 id（防 header 与数据错位）并置 .failed。
     /// - Parameter id: 目标城市 id。
     func select(_ id: String) async {
@@ -747,6 +801,9 @@ final class WeatherViewModel {
     ///   - city: 取数目标城市。
     ///   - fallbackID: 失败时回退到的选中城市 id；nil 表示不回退（如删除路径的自动回退已完成）。
     private func fetchAndApply(for city: City, fallbackID: String?) async {
+        requestVersion &+= 1
+        let version = requestVersion
+        resetSceneIfNeeded(for: city)
         do {
             // 诊断：主天气链路上报（与 refresh 路径同一链路；纯追加）。
             await LinkHealthRecorder.shared.recordAttempt(.forecast, at: Date())
@@ -755,7 +812,7 @@ final class WeatherViewModel {
             let bundle = try await resolvePrimaryBundle(city: city, latitude: city.latitude,
                                                         longitude: city.longitude, now: now)
             await LinkHealthRecorder.shared.recordSuccess(.forecast, at: Date())
-            guard directory.selectedID == city.id, revision == credentialStore.revision else { return }
+            guard version == requestVersion, directory.selectedID == city.id, revision == credentialStore.revision else { return }
             var snapshot = bundle.snapshot
             snapshot.location = city.locationInfo
             resolvedBundle = bundle
@@ -794,7 +851,7 @@ final class WeatherViewModel {
             Task { await loadMarine(for: marineCity) }
             // 过期丢弃（P1-A）：取数期间用户若又切换城市，仅当选中项仍是本次目标城市才应用，
             // 否则丢弃，交由对应的 select/addAndSelect/remove 取数流程修正界面。
-            guard directory.selectedID == city.id else { return }
+            guard version == requestVersion, directory.selectedID == city.id else { return }
             state = .loaded(snapshot)
             scheduleTerrain(for: snapshot, city: city, now: now)
             // 取数成功 → 把真实数据推进正在进行的实时活动（仅更新，不启动）。
@@ -803,13 +860,13 @@ final class WeatherViewModel {
             await LinkHealthRecorder.shared.recordFailure(.forecast, at: Date(),
                                                           message: Self.message(for: error))
             // 若取数期间用户已再次切城，这个旧请求失败不得把当前选中项回滚到旧城市。
-            guard directory.selectedID == city.id else { return }
+            guard version == requestVersion, directory.selectedID == city.id else { return }
             // 切换失败：回退选中 id，避免 header 与数据错位（F-B-7）。
             if let fallbackID {
                 directory.select(fallbackID)
                 saveSelectedCityIDQuietly()
             }
-            let cached = store.loadSnapshot()
+            let cached = matchingCache()
             state = .failed(cached: cached, message: Self.message(for: error))
         }
     }

@@ -7,6 +7,7 @@
 //
 
 import SwiftUI
+import MapKit
 
 @MainActor
 struct CityListView: View {
@@ -15,6 +16,8 @@ struct CityListView: View {
     @State private var searchModel: CitySearchModel
     @State private var showMinimumHint: Bool = false
     @State private var minimumHintTask: Task<Void, Never>?
+    @State private var locating = false
+    @State private var locationError: String?
 
     init(viewModel: WeatherViewModel) {
         self.viewModel = viewModel
@@ -24,6 +27,30 @@ struct CityListView: View {
     var body: some View {
         ScrollView {
             LazyVStack(spacing: 14) {
+                HStack(spacing: 12) {
+                    Button {
+                        locating = true
+                        Task {
+                            locationError = await viewModel.useDeviceLocation()
+                            locating = false
+                        }
+                    } label: {
+                        Label(locating ? "定位中…" : "使用当前位置", systemImage: "location.fill")
+                    }
+                    .disabled(locating)
+                    NavigationLink {
+                        ScenePinPicker(city: viewModel.directory.selectedCity) { city in
+                            Task { await viewModel.addAndSelect(city) }
+                        }
+                    } label: {
+                        Label("地图选点", systemImage: "mappin.and.ellipse")
+                    }
+                    .disabled(locating)
+                }
+                .buttonStyle(.bordered)
+                if let locationError {
+                    Text(locationError).font(.footnote).foregroundStyle(.secondary)
+                }
                 ForEach(viewModel.directory.displayCities) { city in
                     cityCard(city)
                 }
@@ -215,6 +242,7 @@ struct CityListView: View {
     // MARK: - 取值
 
     private func subtitle(for city: City, snapshot: WeatherSnapshot?) -> String {
+        if city.id.hasPrefix("pin:") { return String(city.id.dropFirst(4)) }
         if let snapshot {
             let title = snapshot.location.displayCityTitle
             if let street = snapshot.location.displayStreetSubtitle {
@@ -233,5 +261,76 @@ struct CityListView: View {
         guard let snapshot = viewModel.snapshotsByCity[city.id],
               let celsius = snapshot.temperature, celsius.isFinite else { return "--°" }
         return "\(Int(celsius.rounded()))°"
+    }
+}
+
+private struct ScenePinPicker: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var position: MapCameraPosition
+    @State private var point: CLLocationCoordinate2D
+    @State private var name = ""
+    @State private var saving = false
+    @State private var lookup: Task<Void, Never>?
+    let onPick: (City) -> Void
+
+    init(city: City?, onPick: @escaping (City) -> Void) {
+        let initial = city ?? .beijingDefault
+        let coordinate = CLLocationCoordinate2D(latitude: initial.latitude, longitude: initial.longitude)
+        _point = State(initialValue: coordinate)
+        _position = State(initialValue: .region(MKCoordinateRegion(center: coordinate,
+            latitudinalMeters: 6000, longitudinalMeters: 6000)))
+        self.onPick = onPick
+    }
+
+    var body: some View {
+        MapReader { proxy in
+            Map(position: $position) {
+                Marker("天气地点", coordinate: point)
+            }
+            .onTapGesture { pixel in
+                if let target = proxy.convert(pixel, from: .local),
+                   CLLocationCoordinate2DIsValid(target) { point = target }
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            VStack(spacing: 10) {
+                Text("轻点地图移动标记，缩放可精确选点").font(.footnote)
+                Text(String(format: "%.5f, %.5f", point.latitude, point.longitude))
+                    .monospacedDigit()
+                TextField("地点名称（可选）", text: $name).textFieldStyle(.roundedBorder)
+                Button(saving ? "正在识别地点…" : "保存并查看天气") {
+                    saving = true
+                    let target = point
+                    lookup = Task {
+                        let location = CLLocation(latitude: target.latitude, longitude: target.longitude)
+                        let geocoder = CLGeocoder()
+                        let timeout = Task {
+                            try? await Task.sleep(for: .seconds(4))
+                            if !Task.isCancelled { geocoder.cancelGeocode() }
+                        }
+                        defer { timeout.cancel() }
+                        let place = await withTaskCancellationHandler {
+                            try? await geocoder.reverseGeocodeLocation(location).first
+                        } onCancel: {
+                            geocoder.cancelGeocode()
+                        }
+                        guard !Task.isCancelled else { return }
+                        let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if let pin = City.pin(name: title.isEmpty ? (place?.name ?? "") : title,
+                                              latitude: target.latitude, longitude: target.longitude,
+                                              country: place?.country, timeZone: place?.timeZone?.identifier) {
+                            onPick(pin)
+                            dismiss()
+                        }
+                        saving = false
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+            }
+            .padding().background(.regularMaterial)
+        }
+        .disabled(saving)
+        .onDisappear { lookup?.cancel() }
+        .navigationTitle("地图选点")
     }
 }

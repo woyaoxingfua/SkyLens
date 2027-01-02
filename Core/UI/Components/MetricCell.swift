@@ -18,23 +18,24 @@ struct MetricCell: View {
     let caption: String
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.weatherTheme) private var theme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Image(systemName: icon)
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Color(red: 0.25, green: 0.56, blue: 0.88))
+                    .foregroundStyle(theme.accent)
                 Text(caption)
                     .font(.system(size: Theme.FontSize.caption, weight: .medium))
-                    .foregroundStyle(Theme.secondaryText)
+                    .foregroundStyle(theme.secondaryText)
                     .lineLimit(1)
                 Spacer(minLength: 0)
             }
 
             Text(value)
                 .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(Theme.primaryText)
+                .foregroundStyle(theme.primaryText)
                 .monospacedDigit()
                 .lineLimit(1)
                 .minimumScaleFactor(0.72)

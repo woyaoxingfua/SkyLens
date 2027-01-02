@@ -134,6 +134,7 @@ final class LocationProvider: NSObject, CLLocationManagerDelegate {
 
     private let manager = CLLocationManager()
     private var continuation: CheckedContinuation<LocationInfo, Never>?
+    private var pending: [CheckedContinuation<LocationInfo, Never>] = []
     private var timeoutTask: Task<Void, Never>?
     /// 每次新的定位请求推进；迟到的反地理编码结果不得回写新请求。
     private var activeRequestSerial: Int = 0
@@ -168,6 +169,9 @@ final class LocationProvider: NSObject, CLLocationManagerDelegate {
     ///   `locationManagerDidChangeAuthorization` 的已授权分支发起；
     /// - 已授权：直接请求定位。
     func requestLocation() async -> LocationInfo {
+        if continuation != nil {
+            return await withCheckedContinuation { pending.append($0) }
+        }
         switch manager.authorizationStatus {
         case .denied, .restricted:
             timeoutTask?.cancel()
@@ -224,6 +228,9 @@ final class LocationProvider: NSObject, CLLocationManagerDelegate {
         if let continuation {
             self.continuation = nil
             continuation.resume(returning: info)
+            let waiting = pending
+            pending.removeAll()
+            for request in waiting { request.resume(returning: info) }
         }
     }
 
@@ -232,6 +239,7 @@ final class LocationProvider: NSObject, CLLocationManagerDelegate {
     nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard let last = locations.last,
               last.horizontalAccuracy >= 0,
+              abs(last.timestamp.timeIntervalSinceNow) < 120,
               CLLocationCoordinate2DIsValid(last.coordinate) else { return }
         Task { @MainActor in
             guard self.continuation != nil else { return }

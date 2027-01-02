@@ -20,11 +20,24 @@ struct WeatherAtmosphereBackground: View {
     let isDay: Bool
     /// 生效的颜色外观（由系统深浅与用户外观档位共同决定）。
     let colorScheme: ColorScheme
+    /// 是否为日出 / 日落黄金时段（暖桃金 / 暮紫蓝）；默认关闭，保持既有调用兼容。
+    let isTwilight: Bool
+
+    init(weatherCode: Int,
+         isDay: Bool,
+         colorScheme: ColorScheme,
+         isTwilight: Bool = false) {
+        self.weatherCode = weatherCode
+        self.isDay = isDay
+        self.colorScheme = colorScheme
+        self.isTwilight = isTwilight
+    }
 
     var body: some View {
         let palette = Self.gradientPalette(code: weatherCode,
                                            isDay: isDay,
-                                           isDark: colorScheme == .dark)
+                                           isDark: colorScheme == .dark,
+                                           isTwilight: isTwilight)
         ZStack {
             LinearGradient(colors: palette.baseColors,
                            startPoint: .topLeading,
@@ -55,10 +68,35 @@ struct WeatherAtmosphereBackground: View {
         let bottomShadeOpacity: Double
     }
 
-    /// WMO 天气码 × 昼夜 × 深浅外观 → 天空渐变色。
+    /// WMO 天气码 × 昼夜 × 深浅外观 × 黄金时段 → 天空渐变色。
     private static func gradientPalette(code: Int,
                                         isDay: Bool,
-                                        isDark: Bool) -> AtmospherePalette {
+                                        isDark: Bool,
+                                        isTwilight: Bool = false) -> AtmospherePalette {
+        // 日出 / 日落黄金时段：晴到少云时使用暖桃金与暮紫蓝配色。
+        if isTwilight, (0...3).contains(code) {
+            if isDark {
+                return AtmospherePalette(
+                    baseColors: [Color(red: 0.15, green: 0.12, blue: 0.28),
+                                 Color(red: 0.29, green: 0.16, blue: 0.29),
+                                 Color(red: 0.50, green: 0.25, blue: 0.20)],
+                    glowColor: Color(red: 1.0, green: 0.66, blue: 0.40),
+                    glowOpacity: 0.30,
+                    bottomShade: Color(red: 0.08, green: 0.05, blue: 0.10),
+                    bottomShadeOpacity: 0.30
+                )
+            } else {
+                return AtmospherePalette(
+                    baseColors: [Color(red: 0.80, green: 0.70, blue: 0.88),
+                                 Color(red: 0.96, green: 0.79, blue: 0.72),
+                                 Color(red: 1.0, green: 0.89, blue: 0.75)],
+                    glowColor: Color(red: 1.0, green: 0.74, blue: 0.46),
+                    glowOpacity: 0.42,
+                    bottomShade: Color(red: 0.80, green: 0.66, blue: 0.72),
+                    bottomShadeOpacity: 0.18
+                )
+            }
+        }
         if isDark {
             switch code {
             case 0, 1:
@@ -138,10 +176,10 @@ struct WeatherAtmosphereBackground: View {
             switch code {
             case 0, 1:
                 if isDay {
-                    // 通透晴空蓝 + 暖阳余晕
+                    // 通透晴空蓝 + 暖阳余晕（顶部略增饱和度，避免过白）
                     return AtmospherePalette(
-                        baseColors: [Color(red: 0.76, green: 0.89, blue: 0.99),
-                                     Color(red: 0.88, green: 0.94, blue: 0.99),
+                        baseColors: [Color(red: 0.70, green: 0.86, blue: 0.99),
+                                     Color(red: 0.86, green: 0.93, blue: 0.99),
                                      Color(red: 0.95, green: 0.97, blue: 0.99)],
                         glowColor: Color(red: 1.0, green: 0.84, blue: 0.42),
                         glowOpacity: 0.36,
@@ -217,23 +255,48 @@ struct WeatherAtmosphereBackground: View {
 
 // MARK: - 统一玻璃感卡片容器
 
+private struct ScenicHomeBackdropKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// 首页动态实景开启时，所有下滑卡片自适应通透深色毛玻璃材质。
+    var scenicHomeBackdrop: Bool {
+        get { self[ScenicHomeBackdropKey.self] }
+        set { self[ScenicHomeBackdropKey.self] = newValue }
+    }
+}
+
 /// 现代 iOS 通透卡片容器修饰符：半透明材质底 + 柔和圆角 + 细腻高光描边。
 @MainActor
 struct WeatherGlassCardModifier: ViewModifier {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.weatherTheme) private var theme
+    @Environment(\.scenicHomeBackdrop) private var scenicBackdrop
     var cornerRadius: CGFloat = 18
     var padding: CGFloat = 14
 
     func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         content
             .padding(padding)
-            .background(theme.surface.opacity(colorScheme == .dark ? 0.90 : 0.80),
-                        in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .background {
+                if scenicBackdrop {
+                    ZStack {
+                        shape.fill(.ultraThinMaterial)
+                        shape.fill(Color(red: 0.032, green: 0.095, blue: 0.165).opacity(0.62))
+                    }
+                    .environment(\.colorScheme, .dark)
+                } else {
+                    shape.fill(theme.surface.opacity(colorScheme == .dark ? 0.90 : 0.80))
+                }
+            }
             .overlay {
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .stroke(Color.white.opacity(colorScheme == .dark ? 0.10 : 0.68), lineWidth: 0.75)
+                shape.stroke(
+                    Color.white.opacity(scenicBackdrop ? 0.18 : (colorScheme == .dark ? 0.10 : 0.68)),
+                    lineWidth: 0.75
+                )
             }
     }
 }

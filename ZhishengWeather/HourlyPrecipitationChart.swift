@@ -46,6 +46,11 @@ struct HourlyPrecipitationChart: View {
     let points: [HourlyPoint]
     /// 时间渲染时区（D-4：选中城市时区；缺省设备时区）。
     var timeZone: TimeZone = .current
+    /// 是否嵌套在已带玻璃底的外层卡片（如首页 hourlySection）内；为 true 时减薄底板，避免双层重玻璃。
+    var embedded: Bool = false
+
+    @Environment(\.weatherTheme) private var theme
+    @Environment(\.scenicHomeBackdrop) private var scenicBackdrop
 
     /// 降水判定阈值（mm/h）——**复用**既有常量，不另起数字。
     private static var precipitationThreshold: Double {
@@ -65,13 +70,36 @@ struct HourlyPrecipitationChart: View {
     // MARK: - 卡片骨架
 
     private var card: some View {
+        Group {
+            if embedded || scenicBackdrop {
+                // 外层 hourlySection 已套 .weatherGlassCard：无论是否实景模式都改用轻薄底 + 细描边，避免双层重玻璃。
+                cardContent
+                    .padding(14)
+                    .background(
+                        scenicBackdrop ? Color.white.opacity(0.05) : theme.divider.opacity(0.20),
+                        in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .stroke(
+                                scenicBackdrop ? Color.white.opacity(0.10) : theme.divider.opacity(0.35),
+                                lineWidth: 0.75
+                            )
+                    )
+            } else {
+                cardContent
+                    .weatherGlassCard(cornerRadius: 20, padding: 14)
+            }
+        }
+    }
+
+    private var cardContent: some View {
         VStack(alignment: .leading, spacing: 10) {
             header
             plot
             HourlySeriesAxisRow(labels: axisLabels)
             footer
         }
-        .weatherGlassCard(cornerRadius: 20, padding: 14)
     }
 
     /// 标题 + 图例（图例逐字写明两把尺的量纲，AC-C1 的"可分辨"由**编码 + 图例**共同保证）。
@@ -80,82 +108,98 @@ struct HourlyPrecipitationChart: View {
             HStack(spacing: 6) {
                 Image(systemName: "cloud.rain.fill")
                     .font(.system(size: 13))
-                    .foregroundStyle(Theme.accentSecondary)
+                    .foregroundStyle(theme.accentSecondary)
                 Text("逐时降水")
                     .font(.system(size: Theme.FontSize.sectionTitle, weight: .semibold))
-                    .foregroundStyle(Theme.primaryText)
+                    .foregroundStyle(theme.primaryText)
             }
             Text("未来 \(points.count) 小时 · 柱＝降水量（mm）· 折线＝降水概率（%）")
                 .font(.system(size: Theme.FontSize.footnote))
-                .foregroundStyle(Theme.secondaryText)
+                .foregroundStyle(theme.secondaryText)
         }
     }
 
     // MARK: - 绘图区
 
-    /// 绘图区：底槽 + （干窗时）晴窗底色 + 柱 + 概率折线/点。
+    /// 绘图区：以单个 Canvas 合并绘制底槽、晴窗底色、降水柱、概率折线与顶点，减少子视图开销。
     /// 所有子层共用同一套列几何（`HourlySeriesChartLayout`），故柱心与折线顶点严格对齐。
     private var plot: some View {
-        GeometryReader { geometry in
-            let width = geometry.size.width
-            let height = HourlySeriesChartLayout.plotHeight
-            ZStack {
-                plotBackground
+        ZStack {
+            Canvas { context, size in
+                let width = size.width
+                let height = size.height
+                guard width > 0, height > 0 else { return }
+
+                // 底槽（给出“零线”的视觉基准）。
+                let bgPath = Path(roundedRect: CGRect(origin: .zero, size: size),
+                                  cornerRadius: 6,
+                                  style: .continuous)
+                context.fill(bgPath, with: .color(theme.divider.opacity(0.12)))
+
+                // 晴窗底色（AC-C2）：整块铺满绘图区。
                 if isDryWindow {
-                    dryWindowBand(width: width, height: height)
+                    context.fill(bgPath, with: .color(theme.accent.opacity(0.10)))
                 }
-                precipitationBars(width: width, height: height)
-                probabilityPolyline(width: width, height: height)
-                probabilityDots(width: width, height: height)
-                if isDryWindow {
-                    dryWindowLabel
+
+                // 降水量柱层：仅对有值的点画柱（nil 不画；0.0 画基线刻度）。
+                let barW = HourlySeriesChartLayout.barWidth(count: points.count, width: width)
+                let peak = barScalePeak
+                let threshold = Self.precipitationThreshold
+                for (index, point) in points.enumerated() {
+                    guard let millimeters = point.precipitation else { continue }
+                    let barH = Self.barHeight(millimeters: millimeters,
+                                              plotHeight: height,
+                                              peak: peak)
+                    let centerX = HourlySeriesChartLayout.columnCenterX(index: index,
+                                                                        count: points.count,
+                                                                        width: width)
+                    let rect = CGRect(x: centerX - barW / 2,
+                                      y: height - barH,
+                                      width: barW,
+                                      height: barH)
+                    let isWet = millimeters > threshold
+                    context.fill(Path(roundedRect: rect, cornerRadius: 1.5, style: .continuous),
+                                 with: .color(isWet ? theme.accentSecondary : theme.divider))
+                }
+
+                // 概率折线层（nil 处断开，绝不跨缺口连线）。
+                context.stroke(probabilityPath(width: width, height: height),
+                               with: .color(theme.accent),
+                               style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+
+                // 概率折线上的顶点。
+                for (index, point) in points.enumerated() {
+                    guard let probability = point.precipitationProbability else { continue }
+                    let cx = HourlySeriesChartLayout.columnCenterX(index: index,
+                                                                   count: points.count,
+                                                                   width: width)
+                    let cy = Self.probabilityY(percent: probability, plotHeight: height)
+                    let dotRect = CGRect(x: cx - 1.5, y: cy - 1.5, width: 3, height: 3)
+                    context.fill(Path(ellipseIn: dotRect), with: .color(theme.accent))
                 }
             }
-            .frame(width: width, height: height)
+            if isDryWindow {
+                dryWindowLabel
+            }
         }
         .frame(height: HourlySeriesChartLayout.plotHeight)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(plotAccessibilityLabel)
     }
 
-    /// 绘图区底槽（给出"零线"的视觉基准）。
-    private var plotBackground: some View {
-        RoundedRectangle(cornerRadius: 6, style: .continuous)
-            .fill(Theme.divider.opacity(0.12))
-    }
-
-    /// 降水量柱层：**仅对有值的点**画柱（nil 不画；0.0 画基线刻度，见 `barHeight`）。
-    @ViewBuilder
-    private func precipitationBars(width: CGFloat, height: CGFloat) -> some View {
-        ForEach(Array(points.enumerated()), id: \.element.id) { index, point in
-            if let millimeters = point.precipitation {
-                bar(index: index,
-                    millimeters: millimeters,
-                    width: width,
-                    height: height)
-            }
+    /// 绘图区无障碍摘要（保留合并 Canvas 后的数据语义）。
+    private var plotAccessibilityLabel: String {
+        if isDryWindow {
+            return "未来 \(validPrecipitationCount) 小时无明显降水"
         }
-    }
-
-    /// 单根柱：实心圆角矩形，底部对齐（柱底贴在零线）。
-    private func bar(index: Int, millimeters: Double, width: CGFloat, height: CGFloat) -> some View {
-        let barHeight = Self.barHeight(millimeters: millimeters,
-                                      plotHeight: height,
-                                      peak: barScalePeak)
-        let isWet = millimeters > Self.precipitationThreshold
-        return RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-            .fill(isWet ? Theme.accentSecondary : Theme.divider)
-            .frame(width: HourlySeriesChartLayout.barWidth(count: points.count, width: width),
-                   height: barHeight)
-            .position(x: HourlySeriesChartLayout.columnCenterX(index: index,
-                                                              count: points.count,
-                                                              width: width),
-                      y: height - barHeight / 2)
-    }
-
-    /// 概率折线层（描边 + 圆头圆角）。
-    private func probabilityPolyline(width: CGFloat, height: CGFloat) -> some View {
-        probabilityPath(width: width, height: height)
-            .stroke(Theme.accent,
-                    style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+        var parts: [String] = ["未来 \(points.count) 小时逐时降水图"]
+        if let peak = peakPrecipitation {
+            parts.append("峰值 \(PrecipitationFormatter.text(fromMillimeters: peak.millimeters))（\(hourText(peak.time))）")
+        }
+        if let maximum = maxProbability {
+            parts.append("最高降水概率 \(Int(maximum.percent.rounded()))%（\(hourText(maximum.time))）")
+        }
+        return parts.joined(separator: "，")
     }
 
     /// 概率折线路径：**nil 处断开**（绝不跨缺口连线；与 AQI 曲线同款诚实纪律）。
@@ -181,29 +225,6 @@ struct HourlyPrecipitationChart: View {
         return path
     }
 
-    /// 概率折线上的顶点（让"有值的点"独立可辨，也使断口一眼可见）。
-    @ViewBuilder
-    private func probabilityDots(width: CGFloat, height: CGFloat) -> some View {
-        ForEach(Array(points.enumerated()), id: \.element.id) { index, point in
-            if let probability = point.precipitationProbability {
-                Circle()
-                    .fill(Theme.accent)
-                    .frame(width: 3, height: 3)
-                    .position(x: HourlySeriesChartLayout.columnCenterX(index: index,
-                                                                      count: points.count,
-                                                                      width: width),
-                              y: Self.probabilityY(percent: probability, plotHeight: height))
-            }
-        }
-    }
-
-    /// 晴窗底色（AC-C2）：整块铺满绘图区，"无降水"是**画出来的完整晴窗**，不是空白。
-    private func dryWindowBand(width: CGFloat, height: CGFloat) -> some View {
-        RoundedRectangle(cornerRadius: 6, style: .continuous)
-            .fill(Theme.accent.opacity(0.10))
-            .frame(width: width, height: height)
-    }
-
     /// 晴窗文案（AC-C2 要求的明确标注）。
     ///
     /// 小时数取**有降水数据的时数**（`validPrecipitationCount`）而非固定 24：
@@ -216,10 +237,10 @@ struct HourlyPrecipitationChart: View {
             Text("未来 \(validPrecipitationCount) 小时无明显降水")
                 .font(.system(size: Theme.FontSize.caption, weight: .medium))
         }
-        .foregroundStyle(Theme.accent)
+        .foregroundStyle(theme.accent)
         .padding(.horizontal, 8)
         .padding(.vertical, 3)
-        .background(Theme.surface.opacity(0.85), in: Capsule())
+        .background(theme.surface.opacity(0.85), in: Capsule())
     }
 
     // MARK: - 页脚（两把标尺的数值锚点）
@@ -231,12 +252,12 @@ struct HourlyPrecipitationChart: View {
                 // mm 文案走既有换算责任层 `PrecipitationFormatter`（单位由它锁定 mm）。
                 Text("峰值 \(PrecipitationFormatter.text(fromMillimeters: peak.millimeters))（\(hourText(peak.time))）")
                     .font(.system(size: Theme.FontSize.footnote))
-                    .foregroundStyle(Theme.secondaryText)
+                    .foregroundStyle(theme.secondaryText)
             }
             if let maximum = maxProbability {
                 Text("最高降水概率 \(Int(maximum.percent.rounded()))%（\(hourText(maximum.time))）")
                     .font(.system(size: Theme.FontSize.footnote))
-                    .foregroundStyle(Theme.secondaryText)
+                    .foregroundStyle(theme.secondaryText)
             }
         }
     }

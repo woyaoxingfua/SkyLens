@@ -80,6 +80,8 @@ struct OfficialWarningCard: View {
     /// 城市时区（D-4；由 `ContentView` 透传 `viewModel.selectedTimeZone`）。
     var timeZone: TimeZone = .current
 
+    @Environment(\.weatherTheme) private var theme
+
     /// 最多展示的条数（其余折叠为「还有 N 条」）。
     var maxVisible: Int = 3
 
@@ -138,7 +140,7 @@ struct OfficialWarningCard: View {
                 .foregroundStyle(headerColor)
             Text("官方预警")
                 .font(.system(size: Theme.FontSize.sectionTitle, weight: .semibold))
-                .foregroundStyle(Theme.secondaryText)
+                .foregroundStyle(theme.secondaryText)
             Spacer(minLength: 8)
             // 折叠按钮放在 `headerBadge` **之前**：徽标是「当前档位」这一
             // 语义信息（如「红色预警」），必须留在最右侧不被按钮割裂。
@@ -165,16 +167,16 @@ struct OfficialWarningCard: View {
             if let top = items.first {
                 Text("\(top.color.displayName)预警")
                     .font(.system(size: Theme.FontSize.caption, weight: .semibold))
-                    .foregroundStyle(Self.color(for: top.color))
+                    .foregroundStyle(displayColor(for: top.color))
             }
         case .stale:
             Text("数据不可信")
                 .font(.system(size: Theme.FontSize.caption, weight: .medium))
-                .foregroundStyle(Theme.secondaryText)
+                .foregroundStyle(theme.secondaryText)
         case .unavailable:
             Text("未启用")
                 .font(.system(size: Theme.FontSize.caption, weight: .medium))
-                .foregroundStyle(Theme.secondaryText)
+                .foregroundStyle(theme.secondaryText)
         case .none:
             EmptyView()
         }
@@ -183,9 +185,9 @@ struct OfficialWarningCard: View {
     private var headerColor: Color {
         switch state {
         case .active(let items):
-            return items.first.map { Self.color(for: $0.color) } ?? Theme.secondaryText
+            return items.first.map { displayColor(for: $0.color) } ?? theme.secondaryText
         case .stale, .unavailable, .none:
-            return Theme.secondaryText
+            return theme.secondaryText
         }
     }
 
@@ -201,7 +203,7 @@ struct OfficialWarningCard: View {
             if hidden > 0 {
                 Text("还有 \(hidden) 条预警")
                     .font(.system(size: Theme.FontSize.footnote))
-                    .foregroundStyle(Theme.secondaryText)
+                    .foregroundStyle(theme.secondaryText)
             }
         }
     }
@@ -228,19 +230,19 @@ struct OfficialWarningCard: View {
             } label: {
                 HStack(alignment: .top, spacing: 8) {
                     Circle()
-                        .fill(Self.color(for: item.color))
+                        .fill(displayColor(for: item.color))
                         .frame(width: 8, height: 8)
                         .padding(.top, 5)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("\(item.kind)预警")
                             .font(.system(size: Theme.FontSize.caption, weight: .semibold))
-                            .foregroundStyle(Self.color(for: item.color))
+                            .foregroundStyle(displayColor(for: item.color))
                         // ⚠️ 地点缺失（标题没解析出行政区划）→ **不显示地点行**，
                         // 绝不显示空白或"未知地点"（原文已在 kind 里带了信息）。
                         if let region = item.region, !region.isEmpty {
                             Text(region)
                                 .font(.system(size: Theme.FontSize.footnote))
-                                .foregroundStyle(Theme.secondaryText)
+                                .foregroundStyle(theme.secondaryText)
                         }
                     }
                     Spacer(minLength: 8)
@@ -248,11 +250,11 @@ struct OfficialWarningCard: View {
                     if let issuedAt = item.issuedAt {
                         Text(Self.issueTimeText(issuedAt, now: now, timeZone: timeZone))
                             .font(.system(size: Theme.FontSize.footnote))
-                            .foregroundStyle(Theme.secondaryText)
+                            .foregroundStyle(theme.secondaryText)
                     }
                     Image(systemName: "chevron.down")
                         .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(Theme.secondaryText)
+                        .foregroundStyle(theme.secondaryText)
                         .padding(.top, 3)
                         .rotationEffect(.degrees(isExpanded ? 0 : -90))
                 }
@@ -289,17 +291,17 @@ struct OfficialWarningCard: View {
             // 绝不编一段兜底文案（把"不知道"说成"有建议"是内容错误）。
             Text("暂无防御指南正文。")
                 .font(.system(size: Theme.FontSize.footnote))
-                .foregroundStyle(Theme.secondaryText)
+                .foregroundStyle(theme.secondaryText)
                 .padding(.leading, 16)
         } else {
             VStack(alignment: .leading, spacing: 4) {
                 Text("防御指南")
                     .font(.system(size: Theme.FontSize.footnote, weight: .semibold))
-                    .foregroundStyle(Theme.secondaryText)
+                    .foregroundStyle(theme.secondaryText)
                 ScrollView {
                     Text(raw)
                         .font(.system(size: Theme.FontSize.footnote))
-                        .foregroundStyle(Theme.secondaryText)
+                        .foregroundStyle(theme.secondaryText)
                         .lineSpacing(2)
                         // ⚠️ `Text` 的默认行数限制并非"无限"，
                         // 显式给 `nil` = 不限行数（官方原文**不许截断**）。
@@ -336,16 +338,16 @@ struct OfficialWarningCard: View {
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: icon)
                 .font(.system(size: 13))
-                .foregroundStyle(Theme.secondaryText)
+                .foregroundStyle(theme.secondaryText)
                 .padding(.top, 2)
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
                     .font(.system(size: Theme.FontSize.caption, weight: .semibold))
-                    .foregroundStyle(Theme.secondaryText)
+                    .foregroundStyle(theme.secondaryText)
                 if !detail.isEmpty {
                     Text(detail)
                         .font(.system(size: Theme.FontSize.footnote))
-                        .foregroundStyle(Theme.secondaryText)
+                        .foregroundStyle(theme.secondaryText)
                 }
             }
             Spacer(minLength: 0)
@@ -353,6 +355,15 @@ struct OfficialWarningCard: View {
     }
 
     // MARK: - 格式化（`View` 的成员天然落在主 actor；纯静态逻辑，可直接单测）
+
+    /// 视图内着色：蓝 / 未知走环境主题 token，其余复用静态分档语义色。
+    private func displayColor(for color: NmcAlarmColor) -> Color {
+        switch color {
+        case .blue: return theme.accentSecondary
+        case .unspecified: return theme.secondaryText
+        default: return Self.color(for: color)
+        }
+    }
 
     /// 分档语义色：复用 AQI 六档（`AirQualityCard.color(for:)`）。
     ///

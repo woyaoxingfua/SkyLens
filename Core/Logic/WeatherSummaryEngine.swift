@@ -75,10 +75,11 @@ enum WeatherSummaryEngine {
             guard let probability = point.precipitationProbability,
                   probability >= heavyRainProbabilityThreshold else { continue }
             let minutes = Int(elapsed / 60.0)
+            let isSnow = [71, 73, 75, 77, 85, 86].contains(point.weatherCode)
             if minutes <= 0 {
-                return "当前时段可能下雨，出门带伞"
+                return isSnow ? "当前时段可能下雪，注意保暖防滑" : "当前时段可能下雨，出门带伞"
             }
-            return "约 \(minutes) 分钟后可能下雨"
+            return isSnow ? "约 \(minutes) 分钟后可能下雪" : "约 \(minutes) 分钟后可能下雨"
         }
         // 窗口内无强降水点 → 若窗口内确有概率数据则报"无雨"，无数据则不命中。
         let hasData = points.prefix(3).contains { $0.precipitationProbability != nil }

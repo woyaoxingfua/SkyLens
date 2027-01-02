@@ -64,6 +64,37 @@ private final class DEMMockURLProtocol: URLProtocol, @unchecked Sendable {
 
 final class Phase3DEMTerrainTests: XCTestCase {
 
+    func testMapPinsRemainDistinctWithinCityGrid() throws {
+        var list = CityDirectory.initial()
+        let first = try XCTUnwrap(City.pin(name: "A", latitude: 33.641, longitude: 114.80))
+        let second = try XCTUnwrap(City.pin(name: "B", latitude: 33.643, longitude: 114.80))
+        XCTAssertTrue(list.add(first))
+        XCTAssertTrue(list.add(second))
+        XCTAssertFalse(list.add(first))
+        XCTAssertEqual(list.selectedCity, first)
+        XCTAssertFalse(second.matches(first.locationInfo))
+        let encoded = try JSONEncoder().encode(list.cities)
+        XCTAssertEqual(try JSONDecoder().decode([City].self, from: encoded), list.cities)
+        XCTAssertNil(City.pin(name: "", latitude: .nan, longitude: 0))
+        XCTAssertNil(City.pin(name: "", latitude: 0, longitude: 181))
+    }
+
+    func testExplicitLocationBesideManualCity() {
+        var list = CityDirectory.initial()
+        let loc = City.beijingDefault.locationInfo
+        XCTAssertTrue(list.upsertCurrentLocation(loc, explicit: true))
+        XCTAssertEqual(Set(list.cities.map(\.id)).count, 2)
+        XCTAssertFalse(list.upsertCurrentLocation(.beijing, explicit: true))
+        XCTAssertEqual(list.cities.filter(\.isCurrentLocation).count, 1)
+    }
+
+    func testRainRequiresPhenomenonAndUsesAmount() {
+        XCTAssertEqual(AtmosphereStateBuilder.rainSignal(code: 0, millimeters: 5), 0)
+        XCTAssertEqual(AtmosphereStateBuilder.rainSignal(code: 71, millimeters: 5), 0)
+        XCTAssertGreaterThan(AtmosphereStateBuilder.rainSignal(code: 61, millimeters: 6),
+                             AtmosphereStateBuilder.rainSignal(code: 61, millimeters: 0.1))
+    }
+
     override func tearDown() {
         DEMMockURLProtocol.reset()
         super.tearDown()
@@ -184,6 +215,12 @@ final class Phase3DEMTerrainTests: XCTestCase {
         let refreshedGrid = try await service.fetch(latitude: 22.54, longitude: 114.05, now: expired)
         XCTAssertEqual(refreshedGrid.sampledAt, expired)
         XCTAssertEqual(DEMMockURLProtocol.requestCount, 2)
+        let adjacent = try await service.fetch(latitude: 22.542, longitude: 114.05, now: expired)
+        XCTAssertEqual(adjacent.centerLatitude, 22.542, accuracy: 0.000001)
+        XCTAssertEqual(DEMMockURLProtocol.requestCount, 3)
+        let wider = try await service.fetch(latitude: 22.542, longitude: 114.05, spanKilometers: 22, now: expired)
+        XCTAssertEqual(wider.spanKilometers, 22)
+        XCTAssertEqual(DEMMockURLProtocol.requestCount, 4)
     }
 
     func testBuildMeshProducesValidGeometryNormalsAndReliefAmplitude() {
